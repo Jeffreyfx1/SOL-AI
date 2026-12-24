@@ -9,7 +9,7 @@ export const Route = createRootRoute({
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "SOL-AI" },
-      { name: "description", content: "Solana meme coin intelligence and paper trading. Simulated only." },
+      { name: "description", content: "Solana wallet trading terminal. Swaps are signed in your wallet." },
       { name: "theme-color", content: "#070b14" },
     ],
     links: [

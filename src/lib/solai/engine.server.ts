@@ -1,21 +1,18 @@
 import { liveSnapshot, publish, setLive } from "./bus.ts";
 import { aiPublicStatus, exportAiLedger, hydrateAiLedger } from "./ai/client.ts";
 import { runFreeAgents } from "./ai/agents.ts";
-import { decide, exitSignal, mergeModelFindings, packetFeatures, planBuy, planSell, type Feature } from "./math.ts";
-import { buildPacket, credentialState, discoverMints, readWallet, type DiscoveredMint } from "./providers.ts";
+import { decide, mergeModelFindings, packetFeatures, planSell, type Feature } from "./math.ts";
+import { buildPacket, credentialState, discoverMints, readWallet, sendRawTransaction, type DiscoveredMint } from "./providers.ts";
 import { runQuantAgents } from "./quant.ts";
 import { ensureMonitor as armMonitor, stopMonitor } from "./loop.ts";
 import {
   account,
   claimJob,
-  closePosition,
   computeEquity,
   dbSource,
   enqueueEnrich,
   ensureBook,
   finishJob,
-  hasPosition,
-  insertBuy,
   latestSnapshotAgeMinutes,
   logActivity,
   notify,
@@ -33,6 +30,8 @@ import {
   upsertToken,
   json,
 } from "./store.ts";
+import { buildJupiterSwap, solPriceUsd } from "./jupiter.ts";
+import { isPublicKey, lamportsForUsd, liveSlippageBps, SOL_MINT } from "./swap-math.ts";
 import type { MarketPacket, Settings } from "./types.ts";
 
 type Gate = { chain: Promise<void> };
@@ -113,7 +112,6 @@ async function cycle(): Promise<void> {
       }
     }
 
-    await reviewPositions(db, settings);
     const marked = await computeEquity(db, settings.feeBps, true);
     await trimHistory(db);
     setLive({
@@ -124,7 +122,7 @@ async function cycle(): Promise<void> {
     });
     publish({
       type: "cycle",
-      message: `Cycle finished. Simulated equity $${marked.equity.toFixed(2)}.`,
+      message: `Cycle finished. Wallet trades are signed in the browser. Ledger equity $${marked.equity.toFixed(2)}.`,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -210,17 +208,10 @@ async function enrich(
       explanation: decision.reasons.join(" "),
     },
   ]);
-  const decisionId = await saveDecision(db, mint, signal, decision);
+  await saveDecision(db, mint, signal, decision);
   await logActivity(db, "info", "decision", `${packet.symbol || mint.slice(0, 4)} → ${decision.decision}`, mint);
   await notify(db, decision.decision, `${packet.symbol || mint} ${decision.reasons[0] ?? ""}`.slice(0, 240));
   publish({ type: "decision", message: `${packet.symbol || "Token"} classified ${decision.decision}.`, mint });
-
-  if (decision.decision === "APPROVED FOR SIMULATION" && settings.autoTrade && packet.priceUsd != null) {
-    const bought = await tryBuy(db, packet, settings, decisionId, signal);
-    if (bought) {
-      publish({ type: "trade", message: `Simulated buy $${settings.positionUsd.toFixed(2)} ${packet.symbol}.`, mint });
-    }
-  }
   setLive({ activeAgents: [] });
   return { packet, decision: decision.decision };
 }
@@ -305,109 +296,6 @@ async function historyFeatures(db: Awaited<ReturnType<typeof sql>>, except: stri
     );
   }
   return features;
-}
-
-async function tryBuy(
-  db: Awaited<ReturnType<typeof sql>>,
-  packet: MarketPacket,
-  settings: Settings,
-  decisionId: number | null,
-  signal: string,
-): Promise<boolean> {
-  if (packet.priceUsd == null) return false;
-  if (await hasPosition(db, packet.mint)) return false;
-  const book = await account(db);
-  const plan = planBuy({
-    cashUsd: book.cash,
-    price: packet.priceUsd,
-    budgetUsd: settings.positionUsd,
-    liquidityUsd: packet.liquidityUsd,
-    feeBps: settings.feeBps,
-  });
-  if (!plan) return false;
-  const ok = await insertBuy(db, {
-    mint: packet.mint,
-    symbol: packet.symbol,
-    tokens: plan.tokens,
-    costUsd: plan.costUsd,
-    entryPrice: packet.priceUsd,
-    effectivePrice: plan.effectivePrice,
-    entryLiquidity: packet.liquidityUsd,
-    feeUsd: plan.feeUsd,
-    slippageBps: plan.slippageBps,
-    decisionId,
-    signal,
-  });
-  if (ok) {
-    await logActivity(
-      db,
-      "info",
-      "paper",
-      `Simulated buy $${plan.costUsd.toFixed(2)} of ${packet.symbol || packet.mint.slice(0, 4)} at $${packet.priceUsd}. Fee $${plan.feeUsd.toFixed(4)}. Not a real transaction.`,
-      packet.mint,
-    );
-    await notify(db, "Simulated entry", `${packet.symbol || "Token"} paper buy recorded.`);
-  }
-  return ok;
-}
-
-async function reviewPositions(db: Awaited<ReturnType<typeof sql>>, settings: Settings): Promise<void> {
-  const positions = await openPositions(db);
-  for (const position of positions) {
-    const snap = await db.query<{ price_usd: number | null; liquidity_usd: number | null; captured_at: string }>(
-      `select price_usd, liquidity_usd, captured_at from token_snapshots where mint = $1 order by captured_at desc limit 1`,
-      [position.mint],
-    );
-    const ageMin = snap[0] ? (Date.now() - Date.parse(String(snap[0].captured_at))) / 60_000 : 999;
-    let price = snap[0]?.price_usd != null ? Number(snap[0].price_usd) : null;
-    let liquidity = snap[0]?.liquidity_usd != null ? Number(snap[0].liquidity_usd) : null;
-    if (ageMin > 10 || price == null) {
-      const packet = await buildPacket(position.mint);
-      await saveSnapshot(db, packet);
-      price = packet.priceUsd;
-      liquidity = packet.liquidityUsd;
-    }
-    if (price == null) {
-      await logActivity(db, "warn", "paper", `No fresh price for open simulated position ${position.symbol}. Holding.`, position.mint);
-      continue;
-    }
-    const sale = planSell({
-      tokens: Number(position.tokens),
-      price,
-      costUsd: Number(position.cost_usd),
-      liquidityUsd: liquidity,
-      feeBps: settings.feeBps,
-    });
-    if (!sale) continue;
-    const signal = exitSignal({
-      pnlUsd: sale.pnlUsd,
-      costUsd: Number(position.cost_usd),
-      entryLiquidity: position.entry_liquidity == null ? null : Number(position.entry_liquidity),
-      liquidityNow: liquidity,
-    });
-    if (!signal) continue;
-    await closePosition(db, position.mint, {
-      price,
-      effectivePrice: sale.effectivePrice,
-      proceedsUsd: sale.proceedsUsd,
-      feeUsd: sale.feeUsd,
-      pnlUsd: sale.pnlUsd,
-      slippageBps: sale.slippageBps,
-      tokens: Number(position.tokens),
-      reason: `Simulated exit (${signal}). Not a blockchain transaction.`,
-      signal,
-      symbol: position.symbol,
-    });
-    await logActivity(
-      db,
-      "info",
-      "paper",
-      `Simulated exit ${position.symbol} ${signal}. P/L $${sale.pnlUsd.toFixed(4)}.`,
-      position.mint,
-    );
-    await notify(db, "Simulated exit", `${position.symbol} ${signal} $${sale.pnlUsd.toFixed(2)}`);
-    publish({ type: "trade", message: `Simulated exit ${position.symbol} (${signal}).`, mint: position.mint });
-  }
 }
 
 function strings(value: unknown): string[] {
@@ -881,7 +769,7 @@ export async function analyseWithAi(mint: string) {
     setLive({ busy: true, activeAgents: modelRun.agents.map((agent) => agent.agent) });
     await saveAgents(db, mint, "ai", modelRun.agents);
     const merged = mergeModelFindings(quantDecision, modelRun.agents);
-    const decisionId = await saveDecision(db, mint, "ai", merged);
+    await saveDecision(db, mint, "ai", merged);
     const note = modelRun.notice ? ` ${modelRun.notice}` : "";
     await logActivity(
       db,
@@ -890,9 +778,6 @@ export async function analyseWithAi(mint: string) {
       `${packet.symbol || mint.slice(0, 4)} ${modelRun.provider}/${modelRun.model} decision ${merged.decision}.${note}`,
       mint,
     );
-    if (merged.decision === "APPROVED FOR SIMULATION" && settings.autoTrade && packet.priceUsd != null) {
-      await tryBuy(db, packet, settings, decisionId, "ai");
-    }
     setLive({ busy: false, activeAgents: [], lastCycleAt: new Date().toISOString(), lastError: modelRun.paused ? modelRun.notice : null });
     publish({
       type: "decision",
@@ -925,11 +810,144 @@ async function saveAiLedger(db: Awaited<ReturnType<typeof sql>>): Promise<void> 
   );
 }
 
+export async function prepareLiveSwap(input: {
+  side: "BUY" | "SELL";
+  mint: string;
+  userPublicKey: string;
+  sellRaw?: string;
+}) {
+  if (input.side !== "BUY" && input.side !== "SELL") {
+    return { ok: false as const, error: "Side must be BUY or SELL." };
+  }
+  if (!isPublicKey(input.mint) || !isPublicKey(input.userPublicKey)) {
+    return { ok: false as const, error: "That is not a Solana public key." };
+  }
+  if (input.mint === SOL_MINT) return { ok: false as const, error: "Choose a token mint, not wrapped SOL." };
+  const db = await sql();
+  const settings = await ensureBook(db);
+  const rows = await db.query<{ symbol: string | null; price_usd: number | null; liquidity_usd: number | null }>(
+    `select t.symbol, s.price_usd, s.liquidity_usd
+     from tokens t
+     left join lateral (
+       select price_usd, liquidity_usd from token_snapshots where mint = t.mint order by captured_at desc limit 1
+     ) s on true
+     where t.mint = $1`,
+    [input.mint],
+  );
+  const symbol = rows[0]?.symbol || input.mint.slice(0, 4);
+  const price = rows[0]?.price_usd == null ? null : Number(rows[0].price_usd);
+  const liquidity = rows[0]?.liquidity_usd == null ? null : Number(rows[0].liquidity_usd);
+  const slippageBps = liveSlippageBps(liquidity);
+  const sol = await solPriceUsd();
+  if (sol == null) return { ok: false as const, error: "SOL price is unavailable. The swap was not built." };
+  const buy = input.side === "BUY";
+  let amount: string;
+  if (buy) {
+    const lamports = lamportsForUsd(settings.positionUsd, sol);
+    if (!lamports) {
+      return { ok: false as const, error: "Position size must stay between $0.50 and $25, and under 2 SOL." };
+    }
+    amount = lamports;
+  } else if (input.sellRaw && /^\d+$/.test(input.sellRaw)) {
+    amount = input.sellRaw;
+  } else {
+    return { ok: false as const, error: "No token balance to sell." };
+  }
+  const built = await buildJupiterSwap({
+    inputMint: buy ? SOL_MINT : input.mint,
+    outputMint: buy ? input.mint : SOL_MINT,
+    amount,
+    slippageBps,
+    userPublicKey: input.userPublicKey,
+  });
+  if (!built.ok) return built;
+  const outLamports = Number(built.swap.outAmount);
+  const amountUsd = buy
+    ? settings.positionUsd
+    : Number.isFinite(outLamports)
+      ? (outLamports / 1_000_000_000) * sol
+      : 0;
+  return {
+    ok: true as const,
+    side: input.side,
+    mint: input.mint,
+    symbol,
+    price,
+    amountUsd,
+    solPriceUsd: sol,
+    transaction: built.swap.transaction,
+    inAmount: built.swap.inAmount,
+    outAmount: built.swap.outAmount,
+    priceImpactPct: built.swap.priceImpactPct,
+    slippageBps: built.swap.slippageBps,
+  };
+}
+
+export async function submitSignedTransaction(transaction: string) {
+  if (!/^[A-Za-z0-9+/=]+$/.test(transaction) || transaction.length < 80 || transaction.length > 8_000) {
+    return { ok: false as const, error: "That signed transaction was rejected." };
+  }
+  return sendRawTransaction(transaction);
+}
+
+export async function recordLiveFill(input: {
+  signature: string;
+  mint: string;
+  symbol: string;
+  side: "BUY" | "SELL";
+  amountUsd: number;
+  price: number | null;
+  slippageBps: number;
+}) {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{64,100}$/.test(input.signature) || !isPublicKey(input.mint)) {
+    return { ok: false as const, error: "Missing a real signature or mint." };
+  }
+  if (input.side !== "BUY" && input.side !== "SELL") return { ok: false as const, error: "Side must be BUY or SELL." };
+  const amountUsd = Number(input.amountUsd);
+  if (!Number.isFinite(amountUsd) || amountUsd < 0 || amountUsd > 10_000) {
+    return { ok: false as const, error: "Trade size was rejected." };
+  }
+  const db = await sql();
+  const reason = `https://solscan.io/tx/${input.signature}`;
+  const existing = await db.query<{ id: number }>(`select id from paper_trades where reason = $1`, [reason]);
+  if (existing[0]) return { ok: true as const, duplicate: true };
+  let pnl: number | null = null;
+  if (input.side === "SELL") {
+    const buy = await db.query<{ amount_usd: number }>(
+      `select amount_usd from paper_trades where mint = $1 and side = 'BUY' and simulated = false order by created_at desc limit 1`,
+      [input.mint],
+    );
+    if (buy[0]) pnl = amountUsd - Number(buy[0].amount_usd);
+  }
+  const price = input.price != null && Number.isFinite(input.price) ? input.price : 0;
+  const tokens = price > 0 ? amountUsd / price : 0;
+  await db.query(
+    `insert into paper_trades (
+       mint, symbol, side, amount_usd, price, effective_price, fee_usd, slippage_bps, tokens, pnl_usd, reason, signal, simulated
+     ) values ($1,$2,$3,$4,$5,$5,0,$6,$7,$8,$9,'LIVE',false)`,
+    [
+      input.mint,
+      input.symbol.slice(0, 32) || "?",
+      input.side,
+      amountUsd,
+      price,
+      Math.round(input.slippageBps),
+      tokens,
+      pnl,
+      reason,
+    ],
+  );
+  await logActivity(db, "info", "wallet", `Live ${input.side} ${input.symbol} ${reason}`, input.mint);
+  await notify(db, "Live swap sent", `${input.side} ${input.symbol}. Confirm it in your wallet history.`);
+  publish({ type: "trade", message: `Live ${input.side} ${input.symbol}.`, mint: input.mint });
+  return { ok: true as const, duplicate: false };
+}
+
 export async function lookupWallet(address: string) {
   const result = await readWallet(address);
   const db = await sql();
   await recordWallet(db, address, result.sol, result.holdings.length);
-  await logActivity(db, "info", "wallet", `Read-only lookup ${address.slice(0, 4)}…${address.slice(-4)}.`);
+  await logActivity(db, "info", "wallet", `Connected ${address.slice(0, 4)}…${address.slice(-4)}.`);
   return { ...result, simulated: false as const };
 }
 
@@ -942,7 +960,7 @@ export async function health() {
     database: dbSource,
     tokens: Number(rows[0]?.n ?? 0),
     live: liveSnapshot(),
-    mode: "paper-trading",
+    mode: "live-wallet",
     ai: aiPublicStatus(),
   };
 }

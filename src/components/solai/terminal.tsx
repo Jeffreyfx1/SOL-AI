@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -14,10 +14,26 @@ import {
   clearNotes,
   fetchDashboard,
   fetchToken,
+  prepareLiveSwap,
   readChainWallet,
+  recordLiveFill,
   saveSettings,
   scanNow,
+  submitSignedTransaction,
 } from "@/lib/solai/api";
+import { exitSignal } from "@/lib/solai/math";
+import {
+  connectInjected,
+  consumePhantomReturn,
+  disconnectWallet,
+  injectedWallet,
+  openInsidePhantom,
+  reconnectTrusted,
+  rememberPending,
+  signSwap,
+  startPhantomConnect,
+  takePending,
+} from "@/lib/solai/wallet-client";
 
 type Dash = Awaited<ReturnType<typeof fetchDashboard>>;
 type Detail = Awaited<ReturnType<typeof fetchToken>>;
@@ -58,9 +74,14 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [address, setAddress] = useState("");
   const [connected, setConnected] = useState(false);
+  const [walletName, setWalletName] = useState<string | null>(null);
+  const [armed, setArmed] = useState(false);
   const [mintInput, setMintInput] = useState(focusMint ?? "");
   const [analysisNote, setAnalysisNote] = useState<string | null>(null);
-  const [charts, setCharts] = useState(false);
+  const [browser, setBrowser] = useState(false);
+  const swapLock = useRef(false);
+  const leaving = useRef(false);
+  const skipped = useRef(new Set<string>());
 
   async function load() {
     try {
@@ -74,6 +95,7 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
 
   useEffect(() => {
     setCharts(true);
+    setBrowser(true);
     void load();
     const poll = setInterval(() => void load(), 8000);
     let source: EventSource | null = null;
@@ -87,7 +109,55 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
     } catch {
       source = null;
     }
+    let cancel = false;
+    void (async () => {
+      const returned = consumePhantomReturn();
+      if (returned.kind === "error") setError(returned.message);
+      if (returned.kind === "connected") {
+        setAddress(returned.address);
+        setConnected(true);
+        setWalletName("Phantom");
+        setWallet(await readChainWallet({ data: { address: returned.address } }));
+      }
+      if (returned.kind === "signed") {
+        const pending = takePending();
+        const sent = await submitSignedTransaction({ data: { transaction: returned.transaction } });
+        if (!sent.ok) setError(sent.error);
+        else if (pending) {
+          await recordLiveFill({
+            data: {
+              signature: sent.signature,
+              mint: pending.mint,
+              symbol: pending.symbol,
+              side: pending.side,
+              amountUsd: pending.amountUsd,
+              price: pending.price,
+              slippageBps: pending.slippageBps,
+            },
+          });
+          const stored = sessionStorage.getItem("solai.wallet");
+          if (stored) {
+            setAddress(stored);
+            setConnected(true);
+            setWalletName("Phantom");
+            setWallet(await readChainWallet({ data: { address: stored } }));
+          }
+          await load();
+        }
+      }
+      if (returned.kind === "ignore") {
+        const trusted = await reconnectTrusted();
+        if (!cancel && trusted) {
+          setAddress(trusted);
+          setConnected(true);
+          setWalletName(injectedWallet()?.name ?? "Wallet");
+          setWallet(await readChainWallet({ data: { address: trusted } }));
+        }
+      }
+      if (!cancel) setArmed(sessionStorage.getItem("solai-live") === "1");
+    })();
     return () => {
+      cancel = true;
       clearInterval(poll);
       source?.close();
     };
@@ -101,28 +171,128 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
     });
   }, [focusMint]);
 
-  async function connectPhantom() {
-    const provider = phantom();
-    if (!provider) {
-      setError("Phantom is not available in this browser. Paste a public address instead. Never paste a seed phrase.");
-      return;
+  async function connect() {
+    setError(null);
+    try {
+      if (injectedWallet()) {
+        const next = await connectInjected();
+        setAddress(next);
+        setConnected(true);
+        setWalletName(injectedWallet()?.name ?? "Wallet");
+        setWallet(await readChainWallet({ data: { address: next } }));
+        return;
+      }
+      startPhantomConnect();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Wallet connection failed");
     }
-    const res = await provider.connect();
-    const next = res.publicKey.toString();
-    setAddress(next);
-    setConnected(true);
-    setWallet(await readChainWallet({ data: { address: next } }));
   }
 
-  async function disconnectPhantom() {
-    const provider = phantom();
-    try {
-      await provider?.disconnect();
-    } catch {
-      /* already disconnected */
-    }
+  async function disconnect() {
+    await disconnectWallet();
     setConnected(false);
+    setWallet(null);
+    setWalletName(null);
+    sessionStorage.removeItem("solai-live");
+    setArmed(false);
   }
+
+  async function trade(side: "BUY" | "SELL", mint: string, symbol: string, price: number | null, sellRaw?: string): Promise<boolean> {
+    if (!address) {
+      setError("Connect a wallet first. The swap stays in your wallet until you approve it.");
+      return false;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const built = await prepareLiveSwap({
+        data: { side, mint, userPublicKey: address, sellRaw },
+      });
+      if (!built.ok) {
+        setError(built.error);
+        return false;
+      }
+      const impact = Number(built.priceImpactPct);
+      if (Number.isFinite(impact) && impact > 0.15) {
+        setError(`Price impact is ${(impact * 100).toFixed(1)}%. Swap cancelled.`);
+        return false;
+      }
+      rememberPending({
+        side,
+        mint,
+        symbol: built.symbol || symbol,
+        amountUsd: built.amountUsd,
+        price: built.price ?? price,
+        slippageBps: built.slippageBps,
+        outAmount: built.outAmount,
+      });
+      const signed = await signSwap(built.transaction);
+      if (signed.mode === "redirect") {
+        leaving.current = true;
+        return true;
+      }
+      takePending();
+      await recordLiveFill({
+        data: {
+          signature: signed.signature,
+          mint,
+          symbol: built.symbol || symbol,
+          side,
+          amountUsd: built.amountUsd,
+          price: built.price ?? price,
+          slippageBps: built.slippageBps,
+        },
+      });
+      setWallet(await readChainWallet({ data: { address } }));
+      await load();
+      setAnalysisNote(`${side} sent. ${signed.signature}`);
+      return true;
+    } catch (err) {
+      takePending();
+      setError(err instanceof Error ? err.message : "Swap failed before it was sent");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!armed || !connected || !address || !dash || busy || swapLock.current || leaving.current) return;
+    const liveBuys = new Set(
+      dash.trades.filter((tradeRow) => tradeRow.side === "BUY" && tradeRow.simulated === false).map((tradeRow) => tradeRow.mint),
+    );
+    const held = new Map((wallet?.holdings ?? []).map((holding) => [holding.mint, holding]));
+    const exit = [...held.values()].find((holding) => {
+      const buy = dash.trades.find((tradeRow) => tradeRow.mint === holding.mint && tradeRow.side === "BUY" && tradeRow.simulated === false);
+      const token = dash.tokens.find((row) => row.mint === holding.mint);
+      const mark = token?.price_usd == null ? null : Number(token.price_usd);
+      if (!buy || mark == null) return false;
+      return exitSignal({
+        pnlUsd: holding.amount * mark - Number(buy.amount_usd),
+        costUsd: Number(buy.amount_usd),
+        entryLiquidity: null,
+        liquidityNow: token?.liquidity_usd == null ? null : Number(token.liquidity_usd),
+      });
+    });
+    const approved = dash.tokens.find(
+      (token) => token.last_decision === "APPROVED FOR SIMULATION" && !liveBuys.has(token.mint) && !held.has(token.mint),
+    );
+    const job = exit
+      ? { side: "SELL" as const, mint: exit.mint, symbol: exit.symbol ?? exit.mint.slice(0, 4), raw: exit.raw }
+      : approved
+        ? { side: "BUY" as const, mint: approved.mint, symbol: approved.symbol || approved.mint.slice(0, 4), raw: undefined }
+        : null;
+    if (!job || skipped.current.has(`${job.side}:${job.mint}`)) return;
+    swapLock.current = true;
+    const key = `${job.side}:${job.mint}`;
+    void trade(job.side, job.mint, job.symbol, null, job.raw)
+      .then((ok) => {
+        if (!ok) skipped.current.add(key);
+      })
+      .finally(() => {
+        swapLock.current = false;
+      });
+  }, [armed, connected, address, dash, busy, wallet]);
 
   async function lookup() {
     setBusy(true);
@@ -183,7 +353,7 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
             <img src="/favicon.svg" alt="" className="h-8 w-8" />
             <div>
               <div className="text-sm font-semibold tracking-[0.18em] text-cyan">SOL-AI</div>
-              <div className="font-mono text-[10px] text-muted">PAPER ONLY</div>
+              <div className="font-mono text-[10px] text-cyan">LIVE WALLET</div>
             </div>
           </Link>
           <div className="flex items-center gap-2">
@@ -192,11 +362,20 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
             </span>
             <button
               type="button"
-              onClick={() => void connectPhantom()}
+              onClick={() => void connect()}
               className="min-h-11 rounded-full border border-violet/50 px-3 text-xs text-violet"
             >
-              {connected ? "Phantom linked" : "Connect Phantom"}
+              {connected ? `${walletName ?? "Wallet"} linked` : "Connect wallet"}
             </button>
+            {browser && !injectedWallet() ? (
+              <button
+                type="button"
+                onClick={() => openInsidePhantom()}
+                className="min-h-11 rounded-full border border-line px-3 text-xs text-muted"
+              >
+                Open in Phantom
+              </button>
+            ) : null}
           </div>
         </div>
       </header>
@@ -228,14 +407,14 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
         </section>
 
         <section className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
-          <Stat label="Simulated equity" value={money(dash?.portfolio.equityUsd)} hint="Hypothetical" />
+          <Stat label="Ledger equity" value={money(dash?.portfolio.equityUsd)} hint="Old paper book" />
           <Stat
-            label="Simulated P/L"
+            label="Ledger P/L"
             value={money(dash?.portfolio.totalPnlUsd)}
             hint={`Peak drawdown ${((dash?.portfolio.maxDrawdown ?? 0) * 100).toFixed(1)}%`}
             tone={(dash?.portfolio.totalPnlUsd ?? 0) >= 0 ? "text-good" : "text-bad"}
           />
-          <Stat label="On-chain SOL" value={wallet?.sol == null ? "—" : wallet.sol.toFixed(4)} hint="Read-only wallet" />
+          <Stat label="Wallet SOL" value={wallet?.sol == null ? "—" : wallet.sol.toFixed(4)} hint={connected ? walletName ?? "Connected" : "Not connected"} />
           <Stat label="Discovered" value={String(dash?.tokens.length ?? 0)} hint={dash?.database === "neon" ? "Neon" : "Embedded Postgres"} />
         </section>
 
@@ -263,6 +442,24 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
               busy={busy}
               analysisNote={analysisNote}
               onOpen={(mint) => void openMint(mint)}
+              onBuy={
+                detail?.found
+                  ? () => void trade("BUY", detail.token.mint, detail.token.symbol || "Token", packetPrice(detail))
+                  : undefined
+              }
+              onSell={
+                detail?.found
+                  ? () => {
+                      const holding = wallet?.holdings.find((item) => item.mint === detail.token.mint);
+                      if (!holding) {
+                        setError("That mint is not in the connected wallet.");
+                        return;
+                      }
+                      void trade("SELL", holding.mint, detail.token.symbol || holding.symbol || "Token", packetPrice(detail), holding.raw);
+                    }
+                  : undefined
+              }
+              canTrade={connected}
               onAnalyse={() => void analyse()}
             />
           ) : null}
@@ -280,7 +477,23 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
               connected={connected}
               busy={busy}
               onLookup={() => void lookup()}
-              onDisconnect={() => void disconnectPhantom()}
+              onDisconnect={() => void disconnect()}
+              armed={armed}
+              onArm={(next) => {
+                if (next) {
+                  const ok = window.confirm(
+                    "This sends real Jupiter swaps from the connected wallet when a token is approved, and sells that token on a 40% gain or a 25% loss. You approve every transaction in the wallet. Closing the tab stops the bot. A seed phrase is never requested.",
+                  );
+                  if (!ok) return;
+                  sessionStorage.setItem("solai-live", "1");
+                  setArmed(true);
+                  void saveSettings({ data: { autoTrade: true } }).then(() => load());
+                  return;
+                }
+                sessionStorage.removeItem("solai-live");
+                setArmed(false);
+                void saveSettings({ data: { autoTrade: false } }).then(() => load());
+              }}
               onSave={(patch) => void saveSettings({ data: patch }).then(() => load())}
             />
           ) : null}
@@ -318,13 +531,13 @@ function Overview({ dash, charts, onScan }: { dash: Dash | null; charts: boolean
               <YAxis hide domain={["auto", "auto"]} />
               <Tooltip
                 contentStyle={{ background: "#101826", border: "1px solid #243246", fontSize: 12 }}
-                formatter={(value) => [money(Number(value)), "Simulated equity"]}
+                formatter={(value) => [money(Number(value)), "Ledger equity"]}
               />
               <Area dataKey="equity" stroke="#3ee0ff" fill="#3ee0ff22" />
             </AreaChart>
           </ResponsiveContainer>
         ) : (
-          <p className="p-4 text-sm text-muted">Equity appears after the monitor records a cycle. Nothing here is a real balance.</p>
+          <p className="p-4 text-sm text-muted">The chart is the old paper ledger. Live swaps appear in History after your wallet signs them.</p>
         )}
       </div>
       <ul className="space-y-2">
@@ -339,6 +552,10 @@ function Overview({ dash, charts, onScan }: { dash: Dash | null; charts: boolean
   );
 }
 
+function packetPrice(detail: Detail): number | null {
+  return detail.found ? detail.snapshots[0]?.packet?.priceUsd ?? null : null;
+}
+
 function Discover({
   dash,
   detail,
@@ -348,6 +565,9 @@ function Discover({
   analysisNote,
   onOpen,
   onAnalyse,
+  onBuy,
+  onSell,
+  canTrade,
 }: {
   dash: Dash | null;
   detail: Detail | null;
@@ -357,6 +577,9 @@ function Discover({
   analysisNote: string | null;
   onOpen: (mint: string) => void;
   onAnalyse: () => void;
+  onBuy?: () => void;
+  onSell?: () => void;
+  canTrade: boolean;
 }) {
   const packet = detail?.found ? detail.snapshots[0]?.packet : null;
   return (
@@ -452,13 +675,17 @@ function Discover({
                   <li key={reason}>{reason}</li>
                 ))}
               </ul>
-              {detail.decisions[0].disagreements.length ? (
-                <p className="mt-2 text-xs text-warn">
-                  Disagreements: {detail.decisions[0].disagreements.join(" · ")}
-                </p>
-              ) : null}
             </div>
           ) : null}
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <button type="button" disabled={busy || !canTrade || !onBuy} onClick={onBuy} className="min-h-11 flex-1 rounded-xl bg-cyan px-3 text-sm font-semibold text-bg">
+              {canTrade ? "Buy with SOL" : "Connect a wallet to buy"}
+            </button>
+            <button type="button" disabled={busy || !canTrade || !onSell} onClick={onSell} className="min-h-11 flex-1 rounded-xl border border-line px-3 text-sm">
+              Sell wallet balance
+            </button>
+          </div>
+          <p className="text-xs text-muted">Buy size is the position setting, capped at $25 and 2 SOL. Phantom, Solflare, or Backpack must approve the Jupiter transaction. This spends real mainnet funds.</p>
         </article>
       ) : null}
     </div>
@@ -502,7 +729,7 @@ function Book({ dash }: { dash: Dash | null }) {
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted">
-        Simulated starting cash {money(book?.startingCapital)}. Cash {money(book?.cashUsd)}. Realised {money(book?.realisedUsd)}. Unrealised {money(book?.unrealizedUsd)}. Wins {book?.wins ?? 0} / losses {book?.losses ?? 0}. These are not wallet funds.
+        Simulated starting cash {money(book?.startingCapital)}. Cash {money(book?.cashUsd)}. Realised {money(book?.realisedUsd)}. Unrealised {money(book?.unrealizedUsd)}. Wins {book?.wins ?? 0} / losses {book?.losses ?? 0}. This ledger is not your wallet. Live tokens are under Settings.
       </p>
       {(dash?.positions ?? []).map((position) => (
         <div key={position.mint} className="rounded-2xl border border-line bg-surface px-3 py-3">
@@ -513,11 +740,11 @@ function Book({ dash }: { dash: Dash | null }) {
             </span>
           </div>
           <p className="font-mono text-[11px] text-muted">
-            Entry {px(position.entryPrice)} · now {px(position.price)} · cost {money(position.costUsd)} · simulated
+            Entry {px(position.entryPrice)} · now {px(position.price)} · cost {money(position.costUsd)} · paper ledger
           </p>
         </div>
       ))}
-      {!dash?.positions.length ? <p className="text-sm text-muted">No open simulated positions.</p> : null}
+      {!dash?.positions.length ? <p className="text-sm text-muted">No old paper positions. Live balances are the wallet holdings.</p> : null}
     </div>
   );
 }
@@ -525,7 +752,7 @@ function Book({ dash }: { dash: Dash | null }) {
 function History({ dash, charts }: { dash: Dash | null; charts: boolean }) {
   return (
     <div className="space-y-2">
-      <p className="text-sm text-muted">Every row is a simulated fill with modelled fee and slippage. None of these were sent to Solana.</p>
+      <p className="text-sm text-muted">Rows marked on-chain were signed by your wallet. Older rows were paper fills and were not sent.</p>
       {charts && (dash?.equity.length ?? 0) > 1 ? (
         <div className="h-36 rounded-2xl border border-line bg-surface p-2">
           <ResponsiveContainer width="100%" height="100%">
@@ -549,10 +776,12 @@ function History({ dash, charts }: { dash: Dash | null; charts: boolean }) {
             Quote {px(Number(trade.price))} · fill {px(Number(trade.effective_price))} · fee {money(Number(trade.fee_usd), 4)} · slip {trade.slippage_bps} bps
             {trade.pnl_usd != null ? ` · P/L ${money(Number(trade.pnl_usd))}` : ""}
           </p>
-          <p className="text-xs text-muted">{trade.reason} · {trade.signal} · simulated</p>
+          <p className="text-xs text-muted">
+            {trade.reason} · {trade.signal} · {trade.simulated ? "paper" : "on-chain"}
+          </p>
         </article>
       ))}
-      {!dash?.trades.length ? <p className="text-sm text-muted">No simulated trades yet.</p> : null}
+      {!dash?.trades.length ? <p className="text-sm text-muted">No trades yet.</p> : null}
     </div>
   );
 }
@@ -615,6 +844,8 @@ function SettingsPanel({
   busy,
   onLookup,
   onDisconnect,
+  armed,
+  onArm,
   onSave,
 }: {
   dash: Dash | null;
@@ -625,15 +856,17 @@ function SettingsPanel({
   busy: boolean;
   onLookup: () => void;
   onDisconnect: () => void;
+  armed: boolean;
+  onArm: (next: boolean) => void;
   onSave: (patch: { positionUsd?: number; autoTrade?: boolean; monitorSeconds?: number }) => void;
 }) {
   const settings = dash?.settings;
   return (
     <div className="space-y-4">
       <section className="rounded-2xl border border-line bg-surface p-3">
-        <h2 className="text-sm font-semibold">Phantom, read only</h2>
+        <h2 className="text-sm font-semibold">Wallet</h2>
         <p className="mt-1 text-sm text-muted">
-          Connect asks Phantom for the public key only. This app never asks for a recovery phrase or private key, and it never sends a transaction.
+          Connect uses Phantom, Solflare, or Backpack when the browser has one. On iPhone, use Open in Phantom, then connect again inside that browser. This app never asks for a recovery phrase or private key. You approve each swap.
         </p>
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
           <input
@@ -657,7 +890,7 @@ function SettingsPanel({
               {wallet.sol == null ? "SOL balance unavailable" : `${wallet.sol.toFixed(4)} SOL`}
               {wallet.sol != null && wallet.solPriceUsd ? ` · about ${money(wallet.sol * wallet.solPriceUsd)}` : ""} · {wallet.source}
             </p>
-            <p className="text-muted">{wallet.holdings.length} token accounts with a balance. This is separate from the simulated book.</p>
+            <p className="text-muted">{wallet.holdings.length} token accounts with a balance. Sell only sends a mint you already hold.</p>
             <ul className="mt-2 space-y-1 font-mono text-[11px] text-muted">
               {wallet.holdings.slice(0, 8).map((holding) => (
                 <li key={holding.mint}>
@@ -671,9 +904,9 @@ function SettingsPanel({
       </section>
 
       <section className="rounded-2xl border border-line bg-surface p-3">
-        <h2 className="text-sm font-semibold">Paper engine</h2>
+        <h2 className="text-sm font-semibold">Live execution</h2>
         <label className="mt-3 block text-xs text-muted">
-          Simulated position size (USD)
+          Position size (USD, max 25)
           <input
             type="number"
             min={0.5}
@@ -685,11 +918,11 @@ function SettingsPanel({
           />
         </label>
         <label className="mt-3 flex min-h-11 items-center justify-between text-sm">
-          Automatic simulated entries
+          Automatically trade approvals
           <input
             type="checkbox"
-            checked={settings?.autoTrade !== false}
-            onChange={(event) => onSave({ autoTrade: event.target.checked })}
+            checked={armed}
+            onChange={(event) => onArm(event.target.checked)}
           />
         </label>
         <label className="mt-3 block text-xs text-muted">
@@ -704,7 +937,7 @@ function SettingsPanel({
           />
         </label>
         <p className="mt-2 text-xs text-muted">
-          Fee assumption {settings?.feeBps ?? 30} bps per side, plus slippage that widens when liquidity is thin. Model analysis is not called on this timer. Paper entries only.
+          Buys use the position size. Sells close a token this bot bought. Take-profit is +40% and stop-loss is −25%. The server cannot sign, so the tab has to stay open.
         </p>
       </section>
 
@@ -725,17 +958,4 @@ function SettingsPanel({
       </section>
     </div>
   );
-}
-
-type PhantomProvider = {
-  isPhantom?: boolean;
-  connect: () => Promise<{ publicKey: { toString(): string } }>;
-  disconnect: () => Promise<void>;
-};
-
-function phantom(): PhantomProvider | null {
-  if (typeof window === "undefined") return null;
-  const host = window as unknown as { solana?: PhantomProvider; phantom?: { solana?: PhantomProvider } };
-  const provider = host.phantom?.solana ?? host.solana;
-  return provider?.isPhantom ? provider : null;
 }

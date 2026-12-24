@@ -51,7 +51,7 @@ export function credentialState(): CredentialState[] {
       id: "jupiter",
       label: "Jupiter",
       configured: true,
-      note: "Public lite token search: price, holders, audit, organic score.",
+      note: "Public quote and swap builder. The wallet signs the transaction. No Jupiter key.",
     },
     {
       id: "rugcheck",
@@ -175,6 +175,20 @@ async function rpcCall(method: string, params: unknown[]): Promise<{ ok: true; d
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function sendRawTransaction(
+  base64: string,
+): Promise<{ ok: true; signature: string } | { ok: false; error: string }> {
+  const sent = await rpcCall("sendTransaction", [
+    base64,
+    { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed", maxRetries: 3 },
+  ]);
+  if (!sent.ok) return sent;
+  if (typeof sent.data !== "string" || sent.data.length < 32) {
+    return { ok: false, error: "RPC did not return a signature." };
+  }
+  return { ok: true, signature: sent.data };
 }
 
 export async function buildPacket(mint: string, seed?: DiscoveredMint): Promise<MarketPacket> {
@@ -370,6 +384,7 @@ export type WalletHolding = {
   mint: string;
   amount: number;
   decimals: number;
+  raw: string;
   symbol: string | null;
 };
 
@@ -415,11 +430,13 @@ export async function readWallet(address: string): Promise<{
       const parsed = asRecord(info);
       const tokenAmount = asRecord(parsed?.tokenAmount);
       const amount = num(tokenAmount?.uiAmount);
+      const raw = typeof tokenAmount?.amount === "string" ? tokenAmount.amount : null;
       const mint = typeof parsed?.mint === "string" ? parsed.mint : null;
-      if (!mint || amount == null || amount <= 0) continue;
+      if (!mint || amount == null || amount <= 0 || !raw || !/^\d+$/.test(raw)) continue;
       holdings.push({
         mint,
         amount,
+        raw,
         decimals: num(tokenAmount?.decimals) != null ? Math.round(num(tokenAmount?.decimals)!) : 0,
         symbol: null,
       });
