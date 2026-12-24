@@ -25,6 +25,9 @@ services:
         value: 0.0.0.0
       - key: SOLAI_WEB_ORIGINS
         value: https://sol-ai-web.onrender.com
+      # Must be set in the dashboard. sync:false does not copy it from Postgres.
+      # Web service → Environment → Add from database → Internal Database URL.
+      # A missing value exits at startup. The embedded database is not a fallback here.
       - key: DATABASE_URL
         sync: false
       - key: GEMINI_API_KEY

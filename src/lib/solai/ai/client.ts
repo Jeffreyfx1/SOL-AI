@@ -130,6 +130,16 @@ function isPaused(cell: UsageCell, now: number): boolean {
   return cell.pausedUntil != null && cell.pausedUntil > now;
 }
 
+function rememberCompletion(current: State, key: string, text: string, now: number): void {
+  current.cache.delete(key);
+  current.cache.set(key, { at: now, text });
+  while (current.cache.size > 24) {
+    const oldest = current.cache.keys().next().value;
+    if (oldest === undefined) break;
+    current.cache.delete(oldest);
+  }
+}
+
 function cacheKey(provider: ProviderId, model: string, system: string, user: string): string {
   return createHash("sha256").update(`${provider}\n${model}\n${system}\n${user}`).digest("hex");
 }
@@ -309,7 +319,7 @@ export async function completeText(ctx: RunContext, system: string, user: string
         cell.lastOkAt = ctx.now();
         cell.lastLatencyMs = attempt.latencyMs;
         cell.lastError = null;
-        current.cache.set(key, { at: ctx.now(), text: attempt.text });
+        rememberCompletion(current, key, attempt.text, ctx.now());
         const fallbackFrom = index === 0 ? null : ctx.chain[0].id;
         if (fallbackFrom) {
           current.ledger.notice = `${LABELS[fallbackFrom]} could not serve this request. Continued on free ${LABELS[spec.id]} model ${model.id}. No paid model was called.`;

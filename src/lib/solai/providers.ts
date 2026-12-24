@@ -2,6 +2,17 @@ import type { MarketPacket } from "./types.ts";
 
 type CacheEntry = { at: number; data: unknown };
 const cache = new Map<string, CacheEntry>();
+const CACHE_LIMIT = 24;
+
+function remember(url: string, data: unknown): void {
+  cache.delete(url);
+  cache.set(url, { at: Date.now(), data });
+  while (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 
 export type CredentialState = {
   id: string;
@@ -80,7 +91,7 @@ async function getJson(
     });
     if (!res.ok) return { ok: false, error: `${new URL(url).host} HTTP ${res.status}` };
     const data = (await res.json()) as unknown;
-    cache.set(url, { at: Date.now(), data });
+    remember(url, data);
     return { ok: true, data };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

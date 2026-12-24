@@ -13,7 +13,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { shouldMigrate } from "./deploy-plan.mjs";
+import { hostedDatabaseUrl, isRenderWeb, shouldMigrate } from "./deploy-plan.mjs";
 import { projectRoot } from "./with-app-env.mjs";
 
 const root = projectRoot();
@@ -28,6 +28,18 @@ function run(args, env) {
 
 if (!shouldMigrate(process.env)) {
   console.error("[start] refusing to boot the API from a static frontend deploy");
+  process.exit(1);
+}
+if (isRenderWeb(process.env) && !hostedDatabaseUrl(process.env)) {
+  console.error(
+    "[start] DATABASE_URL is not set on the Render web service. Refusing to start.",
+  );
+  console.error(
+    "[start] The embedded database is not used on Render. Loading it uses about 475MB and the instance is killed at 512MB.",
+  );
+  console.error(
+    "[start] Open the web service, not the static site. Environment → Add from database → your Render Postgres → Internal Database URL. Then redeploy.",
+  );
   process.exit(1);
 }
 if (!existsSync(entry)) {
@@ -47,6 +59,8 @@ const env = {
   // prerender during `vite build` cannot start a second discovery loop.
   SOLAI_MONITOR: "1",
 };
+const databaseUrl = hostedDatabaseUrl(process.env);
+if (databaseUrl) env.DATABASE_URL = databaseUrl;
 console.log(`[start] node .output/server/index.mjs on ${env.HOST}:${env.PORT}`);
 
 const child = spawn(process.execPath, [entry], { cwd: root, stdio: "inherit", env });

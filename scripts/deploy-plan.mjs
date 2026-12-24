@@ -41,3 +41,15 @@ export function shouldMigrateDuringBuild(env) {
   if (env.RENDER === "true") return false;
   return true;
 }
+
+/** Render web service. The static site is not this, and local preview is not this. */
+export function isRenderWeb(env) {
+  return env.RENDER === "true" && env.RENDER_SERVICE_TYPE !== "static";
+}
+
+/** Trimmed connection string, or "" when missing or blank. */
+export function hostedDatabaseUrl(env) {
+  const raw = env.DATABASE_URL;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : "";
+}
+

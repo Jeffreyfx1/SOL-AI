@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type { Plugin } from "vite";
 import { defineConfig } from "vite";
@@ -187,6 +188,15 @@ export default defineConfig(({ command, isPreview }) => ({
       ? [
           nitro({
             preset: process.env.NITRO_PRESET === "node-server" ? "node-server" : "vercel",
+            ...(process.env.NITRO_PRESET === "node-server"
+              ? {
+                  alias: {
+                    "@electric-sql/pglite": fileURLToPath(
+                      new URL("./src/lib/pglite-stub.ts", import.meta.url),
+                    ),
+                  },
+                }
+              : {}),
             // Auto-registers server/middleware/* (the PWA install page +
             // manifest + head-tag middleware). Nitro v3 defaults serverDir to
             // false, so removing this silently unwires /?install=1 on deploys.

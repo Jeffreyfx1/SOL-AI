@@ -11,6 +11,8 @@ export default function solaiMonitorPlugin(nitroApp: {
   void import("../../src/lib/solai/engine.server.ts")
     .then(({ ensureMonitor, stopMonitor }) => {
       ensureMonitor();
+      const rss = Math.round(process.memoryUsage().rss / (1024 * 1024));
+      console.log(`[monitor] rss ${rss}MB with one discovery loop`);
       nitroApp.hooks.hook("close", () => {
         stopMonitor();
       });

@@ -440,6 +440,35 @@ export async function finishJob(db: Sql, id: number, error?: string): Promise<vo
   );
 }
 
+/** Keep Postgres as the history store and stop unbounded tables from growing. */
+export async function trimHistory(db: Sql): Promise<void> {
+  await db.query(`delete from activities where id in (
+    select id from activities order by created_at desc offset 400
+  )`);
+  await db.query(`delete from notifications where id in (
+    select id from notifications order by created_at desc offset 200
+  )`);
+  await db.query(`delete from equity_points where id in (
+    select id from equity_points order by captured_at desc offset 400
+  )`);
+  await db.query(`delete from decisions where id in (
+    select id from decisions order by created_at desc offset 400
+  )`);
+  await db.query(`delete from agent_reports where id in (
+    select id from agent_reports order by created_at desc offset 800
+  )`);
+  await db.query(`delete from jobs where status in ('done', 'failed') and id in (
+    select id from jobs where status in ('done', 'failed') order by updated_at desc offset 200
+  )`);
+  await db.query(`delete from token_snapshots where id in (
+    select id from (
+      select id, row_number() over (partition by mint order by captured_at desc) as n
+      from token_snapshots
+    ) ranked
+    where n > 24
+  )`);
+}
+
 export async function recordWallet(
   db: Sql,
   address: string,

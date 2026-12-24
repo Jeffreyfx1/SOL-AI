@@ -18,6 +18,14 @@ const databaseUrl =
  */
 export const dbSource: DbSource = databaseUrl ? "neon" : "pglite";
 
+const databaseRequiredMessage =
+  "DATABASE_URL is not set. On Render the embedded database is disabled because loading it uses about 475MB and the instance limit is 512MB. Attach the Render Postgres Internal Database URL to the web service.";
+
+function isRenderWeb(): boolean {
+  if (typeof process === "undefined") return false;
+  return process.env.RENDER === "true" && process.env.RENDER_SERVICE_TYPE !== "static";
+}
+
 /**
  * Minimal shared SQL surface, satisfied by both Neon and PGLite. Both the
  * tagged-template and `.query()` forms resolve to an array of row objects:
@@ -96,7 +104,7 @@ function createNeonSql(): Promise<Sql> {
     types.setTypeParser(OID_INTERVAL, identity);
     const pool = new Pool({
       connectionString: databaseUrl,
-      max: 10,
+      max: 3,
       connectionTimeoutMillis: 10_000,
     });
     // An idle client error (database restart, dropped SSL) must not crash the process.
@@ -193,6 +201,9 @@ async function createSql(): Promise<Sql> {
         "or a server route loader, never from client code.",
     );
   }
+  if (!databaseUrl && isRenderWeb()) {
+    throw new Error(databaseRequiredMessage);
+  }
   return dbSource === "neon" ? createNeonSql() : createPgliteSql();
 }
 
@@ -237,16 +248,17 @@ export async function getPglite(): Promise<import("@electric-sql/pglite").PGlite
  * module kick it off immediately (see bottom of file).
  */
 export function ensureDbReady(): Promise<void> {
+  if (!databaseUrl && isRenderWeb()) return Promise.reject(new Error(databaseRequiredMessage));
   if (dbSource !== "pglite") return Promise.resolve();
   return getSql().then(() => undefined);
 }
 
-// Server-only eager start: kick PGLite bootstrap as soon as this module loads in
-// Node. Client bundles never hit this path (`getSql` throws in the browser).
+// Preview only. Render must not instantiate PGLite: the wasm image is what
+// crossed the 512MB limit when DATABASE_URL was missing.
 const globalBoot = globalThis as typeof globalThis & {
   __pgBootstrapPromise__?: Promise<void>;
 };
-if (typeof window === "undefined" && dbSource === "pglite") {
+if (typeof window === "undefined" && dbSource === "pglite" && !isRenderWeb()) {
   globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
     globalBoot.__pgBootstrapPromise__ = undefined;
     console.error("[db] PGLite bootstrap failed:", err);

@@ -29,6 +29,7 @@ import {
   saveSettings,
   saveSnapshot,
   sql,
+  trimHistory,
   upsertToken,
   json,
 } from "./store.ts";
@@ -114,9 +115,7 @@ async function cycle(): Promise<void> {
 
     await reviewPositions(db, settings);
     const marked = await computeEquity(db, settings.feeBps, true);
-    await db.query(`delete from activities where id in (
-      select id from activities order by created_at desc offset 400
-    )`);
+    await trimHistory(db);
     setLive({
       busy: false,
       activeAgents: [],
@@ -227,29 +226,83 @@ async function enrich(
 }
 
 async function historyFeatures(db: Awaited<ReturnType<typeof sql>>, except: string): Promise<Feature[]> {
-  const rows = await db.query<{ mint: string; symbol: string; payload: unknown; price_usd: number | null; captured_at: string }>(
-    `select distinct on (mint) t.symbol, s.mint, s.payload, s.price_usd, s.captured_at
-     from token_snapshots s
+  const rows = await db.query<{
+    mint: string;
+    symbol: string;
+    price_usd: number | null;
+    liquidity_usd: number | null;
+    volume_24h: number | null;
+    holders: number | null;
+    top_holder_pct: number | null;
+    chg1h: number | null;
+    later_price: number | null;
+  }>(
+    `select t.symbol, s.mint, s.price_usd, s.liquidity_usd, s.volume_24h, s.holders, s.top_holder_pct,
+            nullif(s.payload->>'priceChange1h', '')::double precision as chg1h,
+            later.price_usd as later_price
+     from (
+       select distinct on (mint) mint, price_usd, liquidity_usd, volume_24h, holders, top_holder_pct, payload, captured_at
+       from token_snapshots
+       where mint <> $1
+       order by mint, captured_at asc
+     ) s
      join tokens t on t.mint = s.mint
-     where s.mint <> $1
-     order by mint, captured_at asc
-     limit 80`,
+     left join lateral (
+       select price_usd from token_snapshots n
+       where n.mint = s.mint
+         and n.captured_at >= s.captured_at + interval '10 minutes'
+         and n.price_usd is not null
+       order by n.captured_at asc
+       limit 1
+     ) later on true
+     limit 24`,
     [except],
   );
   const features: Feature[] = [];
   for (const row of rows) {
-    const packet = parseJson<MarketPacket | null>(row.payload, null);
-    if (!packet) continue;
-    const later = await db.query<{ price_usd: number | null }>(
-      `select price_usd from token_snapshots
-       where mint = $1 and captured_at >= $2::timestamptz + interval '10 minutes' and price_usd is not null
-       order by captured_at asc limit 1`,
-      [row.mint, row.captured_at],
-    );
-    const px0 = row.price_usd != null ? Number(row.price_usd) : packet.priceUsd;
-    const px1 = later[0]?.price_usd != null ? Number(later[0].price_usd) : null;
+    const px0 = row.price_usd == null ? null : Number(row.price_usd);
+    const px1 = row.later_price == null ? null : Number(row.later_price);
     const ret = px0 && px1 ? (px1 - px0) / px0 : null;
-    features.push(packetFeatures(packet, ret));
+    features.push(
+      packetFeatures(
+        {
+          mint: row.mint,
+          symbol: row.symbol ?? "",
+          name: "",
+          priceUsd: px0,
+          liquidityUsd: row.liquidity_usd == null ? null : Number(row.liquidity_usd),
+          volume24h: row.volume_24h == null ? null : Number(row.volume_24h),
+          holders: row.holders == null ? null : Number(row.holders),
+          buys24h: null,
+          sells24h: null,
+          marketCap: null,
+          topHolderPct: row.top_holder_pct == null ? null : Number(row.top_holder_pct),
+          devWallet: null,
+          devBalancePct: null,
+          devMigrations: null,
+          devMints: null,
+          mintAuthorityEnabled: null,
+          freezeAuthorityEnabled: null,
+          organicScore: null,
+          organicLabel: null,
+          createdAt: null,
+          priceChange1h: row.chg1h == null ? null : Number(row.chg1h),
+          liquidityChange24h: null,
+          hasTwitter: false,
+          hasWebsite: false,
+          description: null,
+          rugScoreNormalised: null,
+          rugDangers: [],
+          rugWarnings: [],
+          pairAddress: null,
+          dex: null,
+          sources: [],
+          sourceErrors: [],
+          devHistoryNote: null,
+        },
+        ret,
+      ),
+    );
   }
   return features;
 }
@@ -671,10 +724,15 @@ export async function tokenDetail(mint: string) {
   const row = token[0];
   if (!row) return { found: false as const };
   const snapshots = await db.query(
-    `select captured_at, price_usd, liquidity_usd, volume_24h, holders, top_holder_pct, payload
-     from token_snapshots where mint = $1 order by captured_at desc limit 40`,
+    `select captured_at, price_usd, liquidity_usd, volume_24h, holders, top_holder_pct
+     from token_snapshots where mint = $1 order by captured_at desc limit 24`,
     [mint],
   );
+  const latestPayload = await db.query<{ payload: unknown }>(
+    `select payload from token_snapshots where mint = $1 order by captured_at desc limit 1`,
+    [mint],
+  );
+  const latestPacket = parseJson<MarketPacket | null>(latestPayload[0]?.payload, null);
   const reports = await db.query(
     `select id, agent, source, stance, confidence, findings, evidence, missing, explanation, created_at
      from agent_reports where mint = $1 order by created_at desc limit 40`,
@@ -702,7 +760,7 @@ export async function tokenDetail(mint: string) {
       lastDecision: row.last_decision,
       lastConfidence: row.last_confidence == null ? null : Number(row.last_confidence),
     },
-    snapshots: snapshots.map((raw) => {
+    snapshots: snapshots.map((raw, index) => {
       const item = raw as Record<string, unknown>;
       return {
         capturedAt: iso(item.captured_at),
@@ -711,7 +769,7 @@ export async function tokenDetail(mint: string) {
         volume24h: item.volume_24h == null ? null : Number(item.volume_24h),
         holders: item.holders == null ? null : Number(item.holders),
         topHolderPct: item.top_holder_pct == null ? null : Number(item.top_holder_pct),
-        packet: parseJson<MarketPacket | null>(item.payload, null),
+        packet: index === 0 ? latestPacket : null,
       };
     }),
     reports: reports.map((raw) => {
