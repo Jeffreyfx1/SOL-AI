@@ -2,8 +2,8 @@
 # This app's production bundle targets the connected host (Nitro/Vercel) plus Postgres.
 # A long-running process is required for the background monitor. Serverless spins
 # do not keep that loop alive between requests.
-# Supply DATABASE_URL, XAI_API_KEY, and optionally HELIUS_API_KEY and BIRDEYE_API_KEY.
-# Do not commit those values.
+# Supply DATABASE_URL and GEMINI_API_KEY. GROQ_API_KEY and OPENROUTER_API_KEY are optional free fallbacks.
+# HELIUS_API_KEY and BIRDEYE_API_KEY are optional. Do not commit secret values.
 services:
   - type: web
     name: sol-ai
@@ -17,7 +17,11 @@ services:
         value: production
       - key: DATABASE_URL
         sync: false
-      - key: XAI_API_KEY
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
         sync: false
       - key: HELIUS_API_KEY
         sync: false

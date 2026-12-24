@@ -1,6 +1,7 @@
 import { liveSnapshot, publish, setLive } from "./bus.ts";
-import { runGrokAgents } from "./grok.ts";
-import { decide, exitSignal, mergeGrok, packetFeatures, planBuy, planSell, type Feature } from "./math.ts";
+import { aiPublicStatus, exportAiLedger, hydrateAiLedger } from "./ai/client.ts";
+import { runFreeAgents } from "./ai/agents.ts";
+import { decide, exitSignal, mergeModelFindings, packetFeatures, planBuy, planSell, type Feature } from "./math.ts";
 import { buildPacket, credentialState, discoverMints, readWallet, type DiscoveredMint } from "./providers.ts";
 import { runQuantAgents } from "./quant.ts";
 import {
@@ -28,6 +29,7 @@ import {
   saveSnapshot,
   sql,
   upsertToken,
+  json,
 } from "./store.ts";
 import type { MarketPacket, Settings } from "./types.ts";
 
@@ -369,6 +371,7 @@ function iso(value: unknown): string {
 export async function getDashboard() {
   ensureMonitor();
   const db = await sql();
+  await loadAiLedger(db);
   const settings = await ensureBook(db);
   const marked = await computeEquity(db, settings.feeBps, false);
   const tokens = await db.query<{
@@ -498,7 +501,19 @@ export async function getDashboard() {
       dbSource === "neon"
         ? "Neon Postgres is connected. Rows survive restarts."
         : "Preview is using embedded Postgres in this server process. A deployed database keeps rows across restarts.",
-    credentials: credentialState(),
+    credentials: [
+      ...credentialState(),
+      ...aiPublicStatus().providers.map((provider) => ({
+        id: provider.id,
+        label: provider.label,
+        configured: provider.configured,
+        note:
+          provider.status === "unconfigured"
+            ? provider.note
+            : `${provider.status}. ${provider.note} Today: ${provider.requestsToday} request${provider.requestsToday === 1 ? "" : "s"}${provider.dailyCap ? ` of ${provider.dailyCap}` : ""}, ${provider.cachedToday} served from cache.`,
+      })),
+    ],
+    ai: aiPublicStatus(),
     live: liveSnapshot(),
     settings,
     portfolio: {
@@ -747,19 +762,30 @@ export async function tokenDetail(mint: string) {
   };
 }
 
-export async function analyseWithGrok(mint: string) {
+export async function analyseWithAi(mint: string) {
   return exclusive(async () => {
     const db = await sql();
+    await loadAiLedger(db);
     const settings = await ensureBook(db);
     const recent = await db.query<{ created_at: string }>(
-      `select created_at from agent_reports where mint = $1 and source = 'grok' order by created_at desc limit 1`,
+      `select created_at from agent_reports where mint = $1 and source = 'ai' order by created_at desc limit 1`,
       [mint],
     );
     if (recent[0] && Date.now() - Date.parse(String(recent[0].created_at)) < 10 * 60_000) {
-      return { ok: true as const, cached: true as const, detail: await tokenDetail(mint) };
+      const detail = await tokenDetail(mint);
+      return {
+        ok: true as const,
+        cached: true as const,
+        decision: detail.found ? detail.decisions[0]?.decision ?? null : null,
+        provider: null,
+        model: null,
+        notice: "Showing the saved model report from the last 10 minutes. No new model call was made.",
+        paused: false as const,
+        detail,
+      };
     }
     setLive({ busy: true, activeAgents: ["SCANNER", "DEVELOPER_INTELLIGENCE", "LIQUIDITY_INTELLIGENCE"] });
-    publish({ type: "analysis", message: "Grok agents started.", mint });
+    publish({ type: "analysis", message: "Free-tier model agents started.", mint });
     const known = await db.query(`select mint from tokens where mint = $1`, [mint]);
     if (!known[0]) await upsertToken(db, { mint, source: "manual" });
     const packet = await buildPacket(mint);
@@ -786,24 +812,60 @@ export async function analyseWithGrok(mint: string) {
     };
     const quant = runQuantAgents(packet, history, portfolio);
     const quantDecision = decide(quant.agents, packet, portfolio);
-    const grok = await runGrokAgents({ packet, quant: quant.agents, quantDecision });
-    if (!grok.ok) {
-      setLive({ busy: false, activeAgents: [], lastError: grok.error });
-      await logActivity(db, "error", "grok", grok.error, mint);
-      return { ok: false as const, error: grok.error };
+    const modelRun = await runFreeAgents({ packet, quant: quant.agents, quantDecision });
+    await saveAiLedger(db);
+    if (!modelRun.ok) {
+      setLive({ busy: false, activeAgents: [], lastError: modelRun.error });
+      await logActivity(db, "error", "ai", modelRun.error, mint);
+      if (modelRun.paused) await notify(db, "AI analysis paused", modelRun.error.slice(0, 240));
+      publish({ type: "error", message: modelRun.error, mint });
+      return { ok: false as const, error: modelRun.error, paused: modelRun.paused };
     }
-    setLive({ busy: true, activeAgents: grok.agents.map((agent) => agent.agent) });
-    await saveAgents(db, mint, "grok", grok.agents);
-    const merged = mergeGrok(quantDecision, grok.agents);
-    const decisionId = await saveDecision(db, mint, "grok", merged);
-    await logActivity(db, "info", "grok", `${packet.symbol || mint.slice(0, 4)} Grok decision ${merged.decision}`, mint);
+    setLive({ busy: true, activeAgents: modelRun.agents.map((agent) => agent.agent) });
+    await saveAgents(db, mint, "ai", modelRun.agents);
+    const merged = mergeModelFindings(quantDecision, modelRun.agents);
+    const decisionId = await saveDecision(db, mint, "ai", merged);
+    const note = modelRun.notice ? ` ${modelRun.notice}` : "";
+    await logActivity(
+      db,
+      "info",
+      "ai",
+      `${packet.symbol || mint.slice(0, 4)} ${modelRun.provider}/${modelRun.model} decision ${merged.decision}.${note}`,
+      mint,
+    );
     if (merged.decision === "APPROVED FOR SIMULATION" && settings.autoTrade && packet.priceUsd != null) {
-      await tryBuy(db, packet, settings, decisionId, "grok");
+      await tryBuy(db, packet, settings, decisionId, "ai");
     }
-    setLive({ busy: false, activeAgents: [], lastCycleAt: new Date().toISOString() });
-    publish({ type: "decision", message: `Grok classification ${merged.decision}.`, mint });
-    return { ok: true as const, cached: false as const, decision: merged.decision, detail: await tokenDetail(mint) };
+    setLive({ busy: false, activeAgents: [], lastCycleAt: new Date().toISOString(), lastError: modelRun.paused ? modelRun.notice : null });
+    publish({
+      type: "decision",
+      message: `${modelRun.provider} classification ${merged.decision}.${note}`,
+      mint,
+    });
+    return {
+      ok: true as const,
+      cached: false as const,
+      decision: merged.decision,
+      provider: modelRun.provider,
+      model: modelRun.model,
+      notice: modelRun.notice,
+      paused: modelRun.paused,
+      detail: await tokenDetail(mint),
+    };
   });
+}
+
+async function loadAiLedger(db: Awaited<ReturnType<typeof sql>>): Promise<void> {
+  const rows = await db.query<{ value: unknown }>(`select value from settings where id = 'ai_ledger'`);
+  if (rows[0]) hydrateAiLedger(parseJson(rows[0].value, null));
+}
+
+async function saveAiLedger(db: Awaited<ReturnType<typeof sql>>): Promise<void> {
+  await db.query(
+    `insert into settings (id, value, updated_at) values ('ai_ledger', $1::jsonb, now())
+     on conflict (id) do update set value = excluded.value, updated_at = now()`,
+    [json(exportAiLedger())],
+  );
 }
 
 export async function lookupWallet(address: string) {
@@ -824,5 +886,6 @@ export async function health() {
     tokens: Number(rows[0]?.n ?? 0),
     live: liveSnapshot(),
     mode: "paper-trading",
+    ai: aiPublicStatus(),
   };
 }

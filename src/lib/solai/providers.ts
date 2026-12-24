@@ -13,16 +13,7 @@ export type CredentialState = {
 export function credentialState(): CredentialState[] {
   const helius = Boolean(process.env.HELIUS_API_KEY);
   const birdeye = Boolean(process.env.BIRDEYE_API_KEY);
-  const grok = Boolean(process.env.XAI_API_KEY || process.env.GROK_API_KEY);
   return [
-    {
-      id: "grok",
-      label: "Grok",
-      configured: grok,
-      note: grok
-        ? "Server key present. Used only when you request an analysis."
-        : "Set XAI_API_KEY (or GROK_API_KEY) on the server. It is never sent to the browser.",
-    },
     {
       id: "helius",
       label: "Helius",

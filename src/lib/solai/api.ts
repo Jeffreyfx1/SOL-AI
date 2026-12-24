@@ -30,8 +30,8 @@ export const analyseToken = createServerFn({ method: "POST" })
     return { mint };
   })
   .handler(async ({ data }) => {
-    const { analyseWithGrok } = await import("./engine.server.ts");
-    return analyseWithGrok(data.mint);
+    const { analyseWithAi } = await import("./engine.server.ts");
+    return analyseWithAi(data.mint);
   });
 
 export const saveSettings = createServerFn({ method: "POST" })

@@ -59,7 +59,7 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
   const [address, setAddress] = useState("");
   const [connected, setConnected] = useState(false);
   const [mintInput, setMintInput] = useState(focusMint ?? "");
-  const [grokNote, setGrokNote] = useState<string | null>(null);
+  const [analysisNote, setAnalysisNote] = useState<string | null>(null);
   const [charts, setCharts] = useState(false);
 
   async function load() {
@@ -149,20 +149,24 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
     }
   }
 
-  async function grok() {
+  async function analyse() {
     const mint = mintInput.trim();
     setBusy(true);
-    setGrokNote(null);
+    setAnalysisNote(null);
     try {
       const result = await analyseToken({ data: { mint } });
-      if (!result.ok) setGrokNote(result.error);
+      if (!result.ok) setAnalysisNote(result.error);
       else {
-        setGrokNote(result.cached ? "Showing the Grok report from the last 10 minutes." : `Grok decision: ${result.decision}`);
         setDetail(result.detail);
+        if (result.cached) setAnalysisNote(result.notice);
+        else {
+          const who = result.provider && result.model ? `${result.provider} · ${result.model}` : "free model";
+          setAnalysisNote(`${who}: ${result.decision}.${result.notice ? ` ${result.notice}` : ""}`);
+        }
       }
       await load();
     } catch (err) {
-      setGrokNote(err instanceof Error ? err.message : "Grok request failed");
+      setAnalysisNote(err instanceof Error ? err.message : "Model request failed");
     } finally {
       setBusy(false);
     }
@@ -198,6 +202,9 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pb-16 pt-4">
+        {dash?.ai.quotaNotice ? (
+          <p className="mb-3 rounded-2xl border border-warn/40 bg-surface px-3 py-3 text-sm text-warn">{dash.ai.quotaNotice}</p>
+        ) : null}
         {error ? (
           <p className="mb-3 rounded-xl border border-bad/40 bg-surface px-3 py-2 text-sm text-bad">{error}</p>
         ) : null}
@@ -254,9 +261,9 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
               mintInput={mintInput}
               setMintInput={setMintInput}
               busy={busy}
-              grokNote={grokNote}
+              analysisNote={analysisNote}
               onOpen={(mint) => void openMint(mint)}
-              onGrok={() => void grok()}
+              onAnalyse={() => void analyse()}
             />
           ) : null}
           {tab === "Agents" ? <Agents dash={dash} /> : null}
@@ -338,18 +345,18 @@ function Discover({
   mintInput,
   setMintInput,
   busy,
-  grokNote,
+  analysisNote,
   onOpen,
-  onGrok,
+  onAnalyse,
 }: {
   dash: Dash | null;
   detail: Detail | null;
   mintInput: string;
   setMintInput: (value: string) => void;
   busy: boolean;
-  grokNote: string | null;
+  analysisNote: string | null;
   onOpen: (mint: string) => void;
-  onGrok: () => void;
+  onAnalyse: () => void;
 }) {
   const packet = detail?.found ? detail.snapshots[0]?.packet : null;
   return (
@@ -364,11 +371,11 @@ function Discover({
         <button type="button" disabled={busy} onClick={() => onOpen(mintInput.trim())} className="min-h-11 rounded-xl border border-line px-3 text-sm">
           Open
         </button>
-        <button type="button" disabled={busy} onClick={onGrok} className="min-h-11 rounded-xl bg-cyan px-3 text-sm font-semibold text-bg">
-          {busy ? "Working…" : "Analyse with Grok"}
+        <button type="button" disabled={busy} onClick={onAnalyse} className="min-h-11 rounded-xl bg-cyan px-3 text-sm font-semibold text-bg">
+          {busy ? "Working…" : "Analyse"}
         </button>
       </div>
-      {grokNote ? <p className="text-sm text-muted">{grokNote}</p> : null}
+      {analysisNote ? <p className="text-sm text-muted">{analysisNote}</p> : null}
       <div className="grid gap-2">
         {(dash?.tokens ?? []).map((token) => (
           <button
@@ -697,14 +704,14 @@ function SettingsPanel({
           />
         </label>
         <p className="mt-2 text-xs text-muted">
-          Fee assumption {settings?.feeBps ?? 30} bps per side, plus slippage that widens when liquidity is thin. Grok is not called on this timer.
+          Fee assumption {settings?.feeBps ?? 30} bps per side, plus slippage that widens when liquidity is thin. Model analysis is not called on this timer. Paper entries only.
         </p>
       </section>
 
       <section className="space-y-2">
         <h2 className="text-sm font-semibold">Server credentials</h2>
         <p className="text-sm text-muted">
-          Keys stay on the server. The browser only sees whether each one is set. Supply HELIUS_API_KEY, BIRDEYE_API_KEY, and XAI_API_KEY yourself. Redis is optional; the durable queue is Postgres when REDIS_URL is unset.
+          Keys stay on the server. The browser only sees whether each one is set. Gemini is the primary free model. Groq and OpenRouter are optional free fallbacks. A paid model is never selected. Helius and Birdeye stay optional.
         </p>
         {(dash?.credentials ?? []).map((item) => (
           <div key={item.id} className="rounded-2xl border border-line bg-surface px-3 py-3">

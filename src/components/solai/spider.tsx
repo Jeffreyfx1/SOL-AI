@@ -86,7 +86,7 @@ export function Spider({
       <p className="text-center font-mono text-[11px] text-muted">
         {active.length
           ? `Working: ${active.map((name) => name.replaceAll("_", " ")).join(", ")}`
-          : "Spider rests until a cycle or a Grok request is actually running"}
+          : "Spider rests until a discovery cycle or a model request is actually running"}
       </p>
     </div>
   );

@@ -276,18 +276,18 @@ export function decide(
   };
 }
 
-export function mergeGrok(
+export function mergeModelFindings(
   quant: DecisionResult,
-  grok: AgentFinding[],
+  modelAgents: AgentFinding[],
 ): DecisionResult {
   const disagreements = [...quant.disagreements];
   const reasons = [...quant.reasons];
-  const opposing = grok.filter((a) => a.stance === "oppose" && a.confidence >= 0.6);
+  const opposing = modelAgents.filter((agent) => agent.stance === "oppose" && agent.confidence >= 0.6);
   for (const agent of opposing) {
-    disagreements.push(`Grok ${agent.agent} opposed (${agent.explanation.slice(0, 180)})`);
+    disagreements.push(`Model ${agent.agent} opposed (${agent.explanation.slice(0, 180)})`);
   }
   if (quant.decision === "APPROVED FOR SIMULATION" && opposing.length) {
-    reasons.push("Downgraded from approval because a Grok agent opposed with confidence ≥ 0.6.");
+    reasons.push("Downgraded from approval because a model agent opposed with confidence ≥ 0.6.");
     return {
       decision: "WATCHLIST",
       confidence: Math.min(quant.confidence, 0.6),
@@ -296,10 +296,10 @@ export function mergeGrok(
     };
   }
   if (quant.decision === "REJECTED" || quant.decision === "INSUFFICIENT DATA") {
-    reasons.push("Grok cannot upgrade a rejection or an insufficient-data result.");
+    reasons.push("The model cannot upgrade a rejection or an insufficient-data result.");
   }
-  const final = grok.find((a) => a.agent === "FINAL_DECISION");
-  if (final) reasons.push(`Grok final note: ${final.explanation.slice(0, 280)}`);
+  const final = modelAgents.find((agent) => agent.agent === "FINAL_DECISION");
+  if (final) reasons.push(`Model final note: ${final.explanation.slice(0, 280)}`);
   return { ...quant, reasons, disagreements };
 }
 
