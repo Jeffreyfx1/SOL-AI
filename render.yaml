@@ -1,0 +1,25 @@
+# Not a verified Render deploy.
+# This app's production bundle targets the connected host (Nitro/Vercel) plus Postgres.
+# A long-running process is required for the background monitor. Serverless spins
+# do not keep that loop alive between requests.
+# Supply DATABASE_URL, XAI_API_KEY, and optionally HELIUS_API_KEY and BIRDEYE_API_KEY.
+# Do not commit those values.
+services:
+  - type: web
+    name: sol-ai
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: node scripts/with-app-env.mjs vite preview --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: XAI_API_KEY
+        sync: false
+      - key: HELIUS_API_KEY
+        sync: false
+      - key: BIRDEYE_API_KEY
+        sync: false
