@@ -1,11 +1,12 @@
-# Two Render services from this repo.
+# Two Render services from this repo. Postgres is created in the dashboard
+# and attached only to the web service — this file does not provision a database.
 #
 # The static site must not run migrations and must not receive DATABASE_URL
 # or API keys. It publishes `dist` from `npm run build:frontend`.
-# The web service builds the server, then migrates on startup.
+# The web service builds the Node server, then migrates on startup.
 #
-# Rewrite destinations use the web service hostname. If Render assigns a
-# different onrender.com host, change those two URLs to match it.
+# Rewrite destinations and SOLAI_WEB_ORIGINS use the public hostnames.
+# If Render assigns different onrender.com hosts, change those URLs to match.
 services:
   - type: web
     name: sol-ai
@@ -18,6 +19,12 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: HOST
+        value: 0.0.0.0
+      - key: SOLAI_WEB_ORIGINS
+        value: https://sol-ai-web.onrender.com
       - key: DATABASE_URL
         sync: false
       - key: GEMINI_API_KEY
@@ -50,3 +57,5 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "22"

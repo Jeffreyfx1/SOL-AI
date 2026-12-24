@@ -48,6 +48,7 @@ const globalRef = globalThis as typeof globalThis & {
   __pgSqlPromise__?: Promise<Sql>;
   __pgliteInstance__?: Promise<import("@electric-sql/pglite").PGlite>;
   __pgliteMigrateChain__?: Promise<void>;
+  __pgShutdown__?: boolean;
 };
 
 /**
@@ -93,7 +94,23 @@ function createNeonSql(): Promise<Sql> {
     types.setTypeParser(OID_INT8, Number);
     types.setTypeParser(OID_DATE, identity);
     types.setTypeParser(OID_INTERVAL, identity);
-    const pool = new Pool({ connectionString: databaseUrl });
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      max: 10,
+      connectionTimeoutMillis: 10_000,
+    });
+    // An idle client error (database restart, dropped SSL) must not crash the process.
+    pool.on("error", (err) => {
+      console.error("[db] postgres client error:", err.message);
+    });
+    if (!globalRef.__pgShutdown__) {
+      globalRef.__pgShutdown__ = true;
+      const close = () => {
+        void pool.end().catch(() => undefined);
+      };
+      process.once("SIGTERM", close);
+      process.once("SIGINT", close);
+    }
     return toSql(async <T>(text: string, params: unknown[]) => {
       const res = await pool.query(text, params);
       return res.rows as T[];

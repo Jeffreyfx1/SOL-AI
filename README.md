@@ -54,20 +54,49 @@ Free models checked on 24 December 2026:
 
 ## Render
 
-The UI and the API are one app. Render still hosts them as two services so the static site never opens Postgres.
+The UI and the API are one app. Render hosts them as two services so the static site never opens Postgres. The web service is a long-running Node process. It keeps paper trades, token rows, and the discovery loop alive after the browser closes. There is one loop per process. Restarting the process starts that loop again. It does not start a second one beside the first. Queued work lives in the `jobs` table. A job left `running` for more than five minutes is put back to `pending` on the next cycle. Two processes cannot claim the same row (`for update skip locked`).
 
-The static site was running `npm run build`. That script used to be `vite build`, then `npm run db:migrate`. The client bundle is not written to `dist` (Nitro writes `.vercel/output`), so the static publish failed with `Publish directory dist does not exist` after the migration log.
+The static site was running `npm run build`. That script used to be `vite build`, then `npm run db:migrate`. The client bundle is not written to `dist` (the Vercel preset writes `.vercel/output`), so the static publish failed with `Publish directory dist does not exist` after the migration log. `npm start` used to launch `vite preview`, which is not a production server.
 
 | | Frontend static site | Backend web service |
 | --- | --- | --- |
 | Root directory | repository root | repository root |
 | Build command | `npm install && npm run build:frontend` | `npm install && npm run build:server` |
 | Publish directory | `dist` | — |
-| Start command | — | `npm start` (`node scripts/migrate.mjs`, then the server) |
-| Health check | — | `/api/health` |
-| Environment | `NODE_ENV=production` only | `DATABASE_URL`, `GEMINI_API_KEY`, optional `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `HELIUS_API_KEY`, `BIRDEYE_API_KEY` |
+| Start command | — | `npm start` |
+| Server entry | — | `.output/server/index.mjs` on `0.0.0.0:$PORT` |
+| Health check | — | `GET /api/health` |
+| Environment | `NODE_ENV=production` and `NODE_VERSION=22` only | See below |
 
-Do not set `DATABASE_URL` or any API key on the static site. `build:frontend` deletes those variables before Vite runs.
+`npm start` applies pending migrations, then runs the compiled Nitro server. It does not run `vite preview`. If Postgres cannot be reached during that migration, the process exits before it listens and Render retries. A connection that drops after boot does not kill the process: `/api/health` returns HTTP 503 and the pool error is logged. On SIGTERM the discovery loop stops, the HTTP server closes, and the pool ends.
 
-The static site rewrites `/_serverFn/*` and `/api/*` to `https://sol-ai.onrender.com`, and every other path to `/index.html`. If the web service hostname is different, change those two rewrite destinations in `render.yaml`.
+`npm run build` (Vercel, and a local build) still uses the Vercel preset. Only `npm run build:server` emits the Node server. A Render web service that runs plain `npm run build` is also sent down the Node path because Render sets `RENDER=true`.
 
+Do not set `DATABASE_URL` or any API key on the static site. `build:frontend` removes those variables before Vite runs and refuses to publish a bundle that contains one.
+
+The static site rewrites `/_serverFn/*` and `/api/*` to `https://sol-ai.onrender.com`, and every other path to `/index.html` so a refresh on `/token/...` still loads the app. If the web service hostname is different, change those two rewrite destinations in `render.yaml`.
+
+The browser page on the static site is a different origin from the API. Set `SOLAI_WEB_ORIGINS` on the **web service** to that static origin (the blueprint uses `https://sol-ai-web.onrender.com`). Same-origin calls to the web service itself need no extra origin. Any other origin is rejected.
+
+### Web service environment
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `NODE_ENV` | yes | `production` |
+| `NODE_VERSION` | yes | `22` |
+| `HOST` | yes | `0.0.0.0` (`npm start` sets this even if the dashboard value is missing) |
+| `DATABASE_URL` | yes | Render Postgres **internal** URL. Not the external URL. |
+| `SOLAI_WEB_ORIGINS` | yes, if you use the static site | Comma-separated static-site origins, no trailing slash |
+| `GEMINI_API_KEY` | yes, for AI | Primary free-tier provider |
+| `GROQ_API_KEY` | no | Second free provider |
+| `OPENROUTER_API_KEY` | no | Optional `$0` models only. Paid models are refused |
+| `HELIUS_API_KEY` | no | Richer chain reads |
+| `BIRDEYE_API_KEY` | no | Richer market reads |
+
+Gemini, Groq, and OpenRouter keys are read on the server only. When every free provider is out of quota, analysis pauses and the response says so. It does not invent numbers and it does not call a paid model.
+
+### Postgres
+
+In the Render Postgres dashboard, copy the **Internal Database URL** into the web service's `DATABASE_URL`. Leave the static site without it. Do not add a second database from this blueprint if one already exists.
+
+The migrator connects with a 10 second timeout, applies `migrations/0002_solai.sql` once, and records it in `_migrations`. `migrations/auth/` is not applied. A second boot logs `up to date` and does not re-run the file. Rows in `tokens`, `paper_trades`, `paper_positions`, `agent_reports`, and `jobs` survive a service restart because they live in Postgres, not in the process. Without `DATABASE_URL` the process uses an in-memory database that disappears when the process exits. That fallback is for preview only.

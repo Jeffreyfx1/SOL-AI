@@ -7,11 +7,14 @@ import { projectRoot } from "./with-app-env.mjs";
 
 const root = projectRoot();
 
+const env = { ...process.env, NITRO_PRESET: "node-server" };
+delete env.SOLAI_FRONTEND;
+
 function run(args) {
   const result = spawnSync(process.execPath, args, {
     cwd: root,
     stdio: "inherit",
-    env: process.env,
+    env,
   });
   if (result.status !== 0) process.exit(result.status ?? 1);
 }

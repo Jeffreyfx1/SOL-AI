@@ -4,6 +4,7 @@ import { runFreeAgents } from "./ai/agents.ts";
 import { decide, exitSignal, mergeModelFindings, packetFeatures, planBuy, planSell, type Feature } from "./math.ts";
 import { buildPacket, credentialState, discoverMints, readWallet, type DiscoveredMint } from "./providers.ts";
 import { runQuantAgents } from "./quant.ts";
+import { ensureMonitor as armMonitor, stopMonitor } from "./loop.ts";
 import {
   account,
   claimJob,
@@ -52,18 +53,16 @@ function exclusive<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export function ensureMonitor(): void {
-  const g = globalThis as typeof globalThis & { __solaiTimer?: ReturnType<typeof setInterval> };
-  if (g.__solaiTimer) return;
-  const tick = () => {
+  armMonitor(() => {
     void exclusive(() => cycle()).catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
       setLive({ busy: false, activeAgents: [], lastError: message });
       publish({ type: "error", message });
     });
-  };
-  g.__solaiTimer = setInterval(tick, 15_000);
-  setTimeout(tick, 1200);
+  });
 }
+
+export { stopMonitor };
 
 async function cycle(): Promise<void> {
   const db = await sql();

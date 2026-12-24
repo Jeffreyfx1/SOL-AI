@@ -17,7 +17,7 @@ const root = projectRoot();
 const publishDir = join(root, FRONTEND_PUBLISH_DIR);
 
 function childEnv() {
-  const env = { ...process.env, SOLAI_FRONTEND: "1" };
+  const env = { ...process.env, SOLAI_FRONTEND: "1", NITRO_PRESET: "vercel" };
   const held = [];
   for (const key of SECRET_ENV_KEYS) {
     if (env[key]) held.push(env[key]);
