@@ -1,16 +1,19 @@
-# Not a verified Render deploy.
-# This app's production bundle targets the connected host (Nitro/Vercel) plus Postgres.
-# A long-running process is required for the background monitor. Serverless spins
-# do not keep that loop alive between requests.
-# Supply DATABASE_URL and GEMINI_API_KEY. GROQ_API_KEY and OPENROUTER_API_KEY are optional free fallbacks.
-# HELIUS_API_KEY and BIRDEYE_API_KEY are optional. Do not commit secret values.
+# Two Render services from this repo.
+#
+# The static site must not run migrations and must not receive DATABASE_URL
+# or API keys. It publishes `dist` from `npm run build:frontend`.
+# The web service builds the server, then migrates on startup.
+#
+# Rewrite destinations use the web service hostname. If Render assigns a
+# different onrender.com host, change those two URLs to match it.
 services:
   - type: web
     name: sol-ai
     runtime: node
     plan: starter
-    buildCommand: npm install && npm run build
-    startCommand: node scripts/with-app-env.mjs vite preview --host 0.0.0.0 --port $PORT
+    rootDir: .
+    buildCommand: npm install && npm run build:server
+    startCommand: npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
@@ -27,3 +30,23 @@ services:
         sync: false
       - key: BIRDEYE_API_KEY
         sync: false
+
+  - type: web
+    name: sol-ai-web
+    runtime: static
+    rootDir: .
+    buildCommand: npm install && npm run build:frontend
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /_serverFn/*
+        destination: https://sol-ai.onrender.com/_serverFn/*
+      - type: rewrite
+        source: /api/*
+        destination: https://sol-ai.onrender.com/api/*
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: NODE_ENV
+        value: production

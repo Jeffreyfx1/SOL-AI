@@ -2,21 +2,23 @@
 /**
  * Deploy-time database migrator (node-postgres, `pg`).
  *
- * Runs during `npm run build` — on every Vercel deploy — applying pending files
- * in ../migrations to DATABASE_URL. Each file is applied in one transaction and
- * recorded in a `_migrations` table, so it runs once and is safe to re-run.
- *
- * The read is non-recursive, so the opt-in auth schema under migrations/auth/
- * is not applied to an app that never asked for sign-in.
- *
- * No DATABASE_URL (local / preview builds) -> skip; the PGLite fallback applies
- * the same files at startup instead (see src/lib/db.ts).
+ * Runs on the backend: Render `npm start`, and `npm run build` on Vercel or
+ * a local machine. A Render static site never gets here with work to do —
+ * `shouldMigrate` returns false and this process exits before opening a
+ * connection. No DATABASE_URL (local / preview builds) -> skip; the PGLite
+ * fallback applies the same files at startup instead (see src/lib/db.ts).
  */
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import pg from "pg";
 import { pendingMigrations } from "./migration-plan.mjs";
+import { shouldMigrate } from "./deploy-plan.mjs";
+
+if (!shouldMigrate(process.env)) {
+  console.log("[migrate] skipped — static frontend builds do not touch the database.");
+  process.exit(0);
+}
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {

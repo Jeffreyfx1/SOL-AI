@@ -51,3 +51,23 @@ Free models checked on 24 December 2026:
 - Phantom extension connect was not exercised in a browser that has no Phantom install. Address lookup uses public RPC.
 - Redis and BullMQ are not running. The durable queue is the `jobs` table.
 - This is not approval to trade real funds.
+
+## Render
+
+The UI and the API are one app. Render still hosts them as two services so the static site never opens Postgres.
+
+The static site was running `npm run build`. That script used to be `vite build`, then `npm run db:migrate`. The client bundle is not written to `dist` (Nitro writes `.vercel/output`), so the static publish failed with `Publish directory dist does not exist` after the migration log.
+
+| | Frontend static site | Backend web service |
+| --- | --- | --- |
+| Root directory | repository root | repository root |
+| Build command | `npm install && npm run build:frontend` | `npm install && npm run build:server` |
+| Publish directory | `dist` | — |
+| Start command | — | `npm start` (`node scripts/migrate.mjs`, then the server) |
+| Health check | — | `/api/health` |
+| Environment | `NODE_ENV=production` only | `DATABASE_URL`, `GEMINI_API_KEY`, optional `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `HELIUS_API_KEY`, `BIRDEYE_API_KEY` |
+
+Do not set `DATABASE_URL` or any API key on the static site. `build:frontend` deletes those variables before Vite runs.
+
+The static site rewrites `/_serverFn/*` and `/api/*` to `https://sol-ai.onrender.com`, and every other path to `/index.html`. If the web service hostname is different, change those two rewrite destinations in `render.yaml`.
+

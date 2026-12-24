@@ -143,6 +143,10 @@ function authPopupPlugin(): Plugin {
 }
 
 // `0.0.0.0:8080` is the live-preview contract — don't change host/port.
+// Static frontend (`SOLAI_FRONTEND=1`, or Render's static site) emits an SPA
+// shell. The web service build leaves this unset and stays server-rendered.
+const frontendStatic =
+  process.env.SOLAI_FRONTEND === "1" || process.env.RENDER_SERVICE_TYPE === "static";
 // The dev server starts once `src/router.tsx` and `src/routes/` exist — see
 // AGENTS.md § "First scaffold".
 export default defineConfig(({ command, isPreview }) => ({
@@ -166,7 +170,19 @@ export default defineConfig(({ command, isPreview }) => ({
     // PWA head + ?install=1 tutorial page; runs before Start/Nitro.
     grokPwaPlugin(),
     tailwindcss(),
-    tanstackStart(),
+    tanstackStart(
+      frontendStatic
+        ? {
+            spa: {
+              enabled: true,
+              maskPath: "/",
+              prerender: { outputPath: "/_shell", crawlLinks: false, retryCount: 0 },
+            },
+            prerender: { autoStaticPathsDiscovery: false, crawlLinks: false },
+            sitemap: { enabled: false },
+          }
+        : {},
+    ),
     ...(command === "build" || isPreview
       ? [
           nitro({

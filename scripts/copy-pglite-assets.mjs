@@ -12,7 +12,7 @@ if (!existsSync(bundle)) {
   process.exit(0);
 }
 const destDir = dirname(bundle);
-for (const name of ["pglite.data", "pglite.wasm"]) {
+for (const name of ["pglite.data", "pglite.wasm", "initdb.wasm"]) {
   copyFileSync(join(root, "node_modules/@electric-sql/pglite/dist", name), join(destDir, name));
 }
 console.log("[pglite] copied data and wasm next to the server bundle");
