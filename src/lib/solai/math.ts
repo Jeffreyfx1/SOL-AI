@@ -101,6 +101,57 @@ export function exitSignal(args: {
   return null;
 }
 
+export type AutoTrade = {
+  side: "BUY" | "SELL";
+  mint: string;
+  symbol: string;
+  price: number | null;
+  sellRaw?: string;
+  reason: string;
+};
+
+/** One open position. Sell a rejection or an exit before opening a new approval. */
+export function nextAutoTrade(input: {
+  tokens: { mint: string; symbol: string; decision: string | null; price: number | null; liquidity: number | null }[];
+  holdings: { mint: string; amount: number; raw: string }[];
+  buys: { mint: string; costUsd: number }[];
+}): AutoTrade | null {
+  const held = new Map(input.holdings.filter((row) => row.amount > 0 && /^\d+$/.test(row.raw)).map((row) => [row.mint, row]));
+  for (const buy of input.buys) {
+    const holding = held.get(buy.mint);
+    if (!holding || !(buy.costUsd > 0)) continue;
+    const token = input.tokens.find((row) => row.mint === buy.mint);
+    const price = token?.price ?? null;
+    const value = price != null ? price * holding.amount : null;
+    const signal =
+      value != null
+        ? exitSignal({
+            pnlUsd: value - buy.costUsd,
+            costUsd: buy.costUsd,
+            entryLiquidity: null,
+            liquidityNow: token?.liquidity ?? null,
+          })
+        : null;
+    if (signal || token?.decision === "REJECTED") {
+      return {
+        side: "SELL",
+        mint: buy.mint,
+        symbol: token?.symbol || "Token",
+        price,
+        sellRaw: holding.raw,
+        reason: signal ?? "REJECTED",
+      };
+    }
+  }
+  if (input.buys.some((buy) => held.has(buy.mint))) return null;
+  const next = input.tokens.find(
+    (token) =>
+      (token.decision === "APPROVED FOR SIMULATION" || token.decision === "APPROVED") && !held.has(token.mint),
+  );
+  if (!next) return null;
+  return { side: "BUY", mint: next.mint, symbol: next.symbol || "Token", price: next.price, reason: "APPROVED" };
+}
+
 export function drawdown(peak: number, equity: number): number {
   if (!(peak > 0)) return 0;
   return Math.max(0, (peak - equity) / peak);

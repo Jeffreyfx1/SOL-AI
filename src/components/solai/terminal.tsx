@@ -9,6 +9,8 @@ import {
   YAxis,
 } from "recharts";
 import { Spider } from "@/components/solai/spider";
+import { OPERATOR_EMAIL } from "@/lib/solai/access";
+import { nextAutoTrade } from "@/lib/solai/math";
 import { authClient, signOut } from "@/lib/auth/client";
 import {
   analyseToken,
@@ -84,6 +86,27 @@ function tone(decision: string | null | undefined): string {
   if (decision === "REJECTED") return "text-bad";
   if (decision === "WATCHLIST") return "text-warn";
   return "text-muted";
+}
+
+function autoStamp(key: string): number {
+  try {
+    const raw = sessionStorage.getItem("solai-auto");
+    const map = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    return Number(map[key] ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+function markAuto(key: string) {
+  try {
+    const raw = sessionStorage.getItem("solai-auto");
+    const map = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    map[key] = Date.now();
+    sessionStorage.setItem("solai-auto", JSON.stringify(map));
+  } catch {
+    /* The cooldown is a convenience. A missing store must not block the swap. */
+  }
 }
 
 export function Terminal({ focusMint }: { focusMint?: string }) {
@@ -336,6 +359,38 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
     }
   }
 
+  const operator =
+    account?.ok === true && (account.profile.email ?? "").trim().toLowerCase() === OPERATOR_EMAIL;
+  const automatic = operator && connected;
+  const autoLock = useRef(false);
+
+  useEffect(() => {
+    if (!automatic || busy || leaving.current || autoLock.current || !dash || !wallet) return;
+    const action = nextAutoTrade({
+      tokens: dash.tokens.map((token) => ({
+        mint: token.mint,
+        symbol: token.symbol,
+        decision: token.last_decision,
+        price: token.price_usd,
+        liquidity: token.liquidity_usd,
+      })),
+      holdings: wallet.holdings.map((holding) => ({ mint: holding.mint, amount: holding.amount, raw: holding.raw })),
+      buys: fills.filter((row) => row.side === "BUY").map((row) => ({ mint: row.mint, costUsd: Number(row.amount_usd) })),
+    });
+    if (!action) return;
+    const key = `${action.side}:${action.mint}`;
+    if (Date.now() - autoStamp(key) < 90_000) return;
+    markAuto(key);
+    autoLock.current = true;
+    void trade(action.side, action.mint, action.symbol, action.price, action.sellRaw)
+      .then((sent) => {
+        if (sent) setAnalysisNote(`${action.side} sent from the tentacle decision (${action.reason}).`);
+      })
+      .finally(() => {
+        autoLock.current = false;
+      });
+  }, [automatic, busy, dash, wallet, fills]);
+
   const animated = dash?.settings.animated !== false;
   const symbols = (dash?.tokens ?? []).map((token) => token.symbol).filter(Boolean).slice(0, 4);
   const liveBuys = new Set(fills.filter((row) => row.side === "BUY").map((row) => row.mint));
@@ -461,6 +516,8 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
               dash={dash}
               chartToken={chartToken}
               connected={connected}
+              operator={operator}
+              automatic={automatic}
               reading={dash?.agents.find((agent) => agent.agent === readingAgent) ?? null}
               onScan={() => void scanNow().then(setDash)}
             />
@@ -624,12 +681,16 @@ function Overview({
   dash,
   chartToken,
   connected,
+  operator,
+  automatic,
   reading,
   onScan,
 }: {
   dash: Dash | null;
   chartToken: Dash["tokens"][number] | null;
   connected: boolean;
+  operator: boolean;
+  automatic: boolean;
   reading: Dash["agents"][number] | null;
   onScan: () => void;
 }) {
@@ -643,8 +704,14 @@ function Overview({
       </div>
       <p className="text-sm text-muted">
         {chartToken
-          ? `${decisionLabel(chartToken.last_decision)} · ${chartToken.mint.slice(0, 4)}…${chartToken.mint.slice(-4)}. The tentacles read each agent. Nothing is signed unless you press Buy.`
-          : "Discovery keeps running. The first approved memecoin opens here."}
+          ? `${decisionLabel(chartToken.last_decision)} · ${chartToken.mint.slice(0, 4)}…${chartToken.mint.slice(-4)}. ${
+              automatic
+                ? "The tentacles buy an approval and sell a rejection, a 40% gain, or a 25% loss. Phantom still has to approve the signature."
+                : "The tentacles read each agent. Nothing is signed unless you press Buy."
+            }`
+          : automatic
+            ? "Discovery keeps running. The first approval is bought while this wallet stays connected."
+            : "Discovery keeps running. The first approved memecoin opens here."}
       </p>
       {reading ? (
         <article className="rounded-2xl border border-line bg-surface px-3 py-3">
@@ -655,7 +722,15 @@ function Overview({
       <div className="h-80 overflow-hidden rounded-2xl border border-line bg-surface">
         <LiveMintChart mint={chartToken?.mint ?? null} symbol={chartToken?.symbol || "Token"} />
       </div>
-      {!connected ? <p className="text-sm text-muted">Connect Phantom to read the SOL balance. The terminal does not ask for a seed phrase and does not sign by itself.</p> : null}
+      {!connected ? (
+        <p className="text-sm text-muted">
+          {operator
+            ? "Connect Phantom. An approval is then bought and a rejection, 40% gain, or 25% loss is sold. Phantom still approves each signature. No seed phrase is ever requested."
+            : "Connect Phantom to read the SOL balance. This account does not sign unless you press Buy or Sell. No seed phrase is ever requested."}
+        </p>
+      ) : automatic ? (
+        <p className="text-sm text-cyan">Operator wallet connected. The tentacles can send the next buy or sell.</p>
+      ) : null}
       <ul className="space-y-2">
         {(dash?.live.recent ?? []).slice(0, 5).map((event) => (
           <li key={event.at + event.message} className="rounded-xl border border-line bg-surface px-3 py-2 text-sm">
@@ -1140,7 +1215,7 @@ function SettingsPanel({
       <section className="rounded-2xl border border-line bg-surface p-3">
         <h2 className="text-sm font-semibold">Scanner</h2>
         <p className="mt-1 text-xs text-muted">
-          The tentacles read every agent on their own. A swap is sent only if you press Buy or Sell and the wallet approves it. The scan interval is {settings?.monitorSeconds ?? 90}s and only an administrator can change it.
+          The tentacles read every agent on their own. On the operator account a connected wallet buys an approval and sells a rejection or an exit. Other accounts press Buy or Sell. The scan interval is {settings?.monitorSeconds ?? 90}s and only an administrator can change it.
         </p>
         <button type="button" className="mt-3 min-h-11 text-xs text-cyan" onClick={() => onSave({ animated: settings?.animated === false })}>
           {settings?.animated === false ? "Turn animation on" : "Animation follows the header toggle"}

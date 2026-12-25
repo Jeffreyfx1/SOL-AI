@@ -303,6 +303,17 @@ function strings(value: unknown): string[] {
   return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
 }
 
+function armOperator(): void {
+  const g = globalThis as typeof globalThis & { __solaiOperator?: Promise<void> };
+  g.__solaiOperator ??= import("./operator.server.ts")
+    .then((mod) => mod.ensureOperatorAccount())
+    .catch((err: unknown) => {
+      g.__solaiOperator = undefined;
+      const message = err instanceof Error ? err.message : "operator account failed";
+      console.error(`[solai] ${message.replace(/postgres(?:ql)?:\/\/\S+/gi, "postgres://redacted")}`);
+    });
+}
+
 function iso(value: unknown): string {
   if (value instanceof Date) return value.toISOString();
   return typeof value === "string" ? value : "";
@@ -310,6 +321,7 @@ function iso(value: unknown): string {
 
 export async function getDashboard() {
   ensureMonitor();
+  armOperator();
   const db = await sql();
   await loadAiLedger(db);
   const settings = await ensureBook(db);
@@ -962,6 +974,7 @@ export async function lookupWallet(address: string) {
 
 export async function health() {
   ensureMonitor();
+  armOperator();
   const db = await sql();
   const rows = await db.query<{ n: number }>(`select count(*)::int as n from tokens`);
   return {

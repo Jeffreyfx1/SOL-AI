@@ -4,6 +4,7 @@ import {
   canSuspend,
   isAdministrator,
   isPublicKey,
+  OPERATOR_EMAIL,
   parseRole,
   parseStatus,
   roleForNewProfile,
@@ -68,6 +69,12 @@ export async function ensureProfile(userId: string, email: string | null, name: 
     if (role === "administrator") await audit(db, userId, "bootstrap-admin", userId, email ?? "");
   } else if (email && existing[0].email !== email) {
     await db.query(`update user_profiles set email = $2, updated_at = now() where user_id = $1`, [userId, email]);
+  }
+  if (email && email.trim().toLowerCase() === OPERATOR_EMAIL) {
+    await db.query(
+      `update user_profiles set role = 'administrator', status = 'active', email = $2, updated_at = now() where user_id = $1`,
+      [userId, email.trim().toLowerCase()],
+    );
   }
   return readProfile(userId);
 }

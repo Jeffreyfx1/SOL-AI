@@ -15,10 +15,11 @@ describe("account access", () => {
     assert.equal(canSuspend("user", "a", "b"), false);
   });
 
-  it("grants administrator only from the server email list", () => {
+  it("grants administrator only from the server email list or the built-in operator", () => {
     assert.equal(roleForNewProfile("Ada@Example.com", "ada@example.com,other@sol.ai"), "administrator");
     assert.equal(roleForNewProfile("ada@example.com", ""), "user");
     assert.equal(roleForNewProfile(null, "ada@example.com"), "user");
+    assert.equal(roleForNewProfile("Jeffreyudenze@gmail.com", ""), "administrator");
   });
 
   it("rejects a seed-length string as a wallet address", () => {

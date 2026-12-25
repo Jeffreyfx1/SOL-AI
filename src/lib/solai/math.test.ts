@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { decide, drawdown, exitSignal, planBuy, planSell, featureSimilarity } from "./math.ts";
+import { decide, drawdown, exitSignal, nextAutoTrade, planBuy, planSell, featureSimilarity } from "./math.ts";
 import type { AgentFinding, MarketPacket, PortfolioContext } from "./types.ts";
 
 function packet(over: Partial<MarketPacket> = {}): MarketPacket {
@@ -117,6 +117,29 @@ describe("paper math", () => {
     assert.equal(exitSignal({ pnlUsd: -0.3, costUsd: 1, entryLiquidity: 10, liquidityNow: 10 }), "STOP_LOSS");
     assert.equal(exitSignal({ pnlUsd: 0, costUsd: 1, entryLiquidity: 10, liquidityNow: 4 }), "LIQUIDITY_DROP");
     assert.equal(exitSignal({ pnlUsd: 0.1, costUsd: 1, entryLiquidity: 10, liquidityNow: 9 }), null);
+  });
+
+  it("buys one approval and sells that holding when the decision flips", () => {
+    const mint = "So11111111111111111111111111111111111111112";
+    const buy = nextAutoTrade({
+      tokens: [{ mint, symbol: "MEME", decision: "APPROVED FOR SIMULATION", price: 1, liquidity: 1000 }],
+      holdings: [],
+      buys: [],
+    });
+    assert.equal(buy?.side, "BUY");
+    const hold = nextAutoTrade({
+      tokens: [{ mint, symbol: "MEME", decision: "APPROVED FOR SIMULATION", price: 1.1, liquidity: 1000 }],
+      holdings: [{ mint, amount: 2, raw: "2000000" }],
+      buys: [{ mint, costUsd: 2 }],
+    });
+    assert.equal(hold, null);
+    const sell = nextAutoTrade({
+      tokens: [{ mint, symbol: "MEME", decision: "REJECTED", price: 1.1, liquidity: 1000 }],
+      holdings: [{ mint, amount: 2, raw: "2000000" }],
+      buys: [{ mint, costUsd: 2 }],
+    });
+    assert.equal(sell?.side, "SELL");
+    assert.equal(sell?.sellRaw, "2000000");
   });
 
   it("computes drawdown from the peak", () => {
