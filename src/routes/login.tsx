@@ -2,6 +2,7 @@ import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { authClient, signIn } from "@/lib/auth/client";
 import { GROK_PROVIDERS } from "@/lib/auth/providers";
+import { rememberSession } from "@/lib/auth/session-token";
 
 export const Route = createFileRoute("/login")({
   component: Login,
@@ -18,19 +19,25 @@ function Login() {
     event.preventDefault();
     setBusy(true);
     setError(null);
-    const result = await authClient.signIn.email({ email, password, callbackURL: "/app" });
-    setBusy(false);
-    if (result.error) {
-      setError(result.error.message ?? "Sign-in failed");
-      return;
+    try {
+      const result = await authClient.signIn.email({ email: email.trim(), password });
+      if (result.error) {
+        setError(result.error.message ?? "Sign-in failed");
+        return;
+      }
+      rememberSession(result.data?.token);
+      await navigate({ to: "/app" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Sign-in failed");
+    } finally {
+      setBusy(false);
     }
-    await navigate({ to: "/app" });
   }
 
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4">
       <h1 className="text-2xl font-semibold">Log in</h1>
-      <p className="mt-2 text-sm text-muted">Email and password stay on this app. The administrator account is jeffreyudenze@gmail.com. Google uses the connected broker when it is configured.</p>
+      <p className="mt-2 text-sm text-muted">Email and password stay on this app. Google uses the connected broker when it is configured.</p>
       <form onSubmit={(event) => void submit(event)} className="mt-6 space-y-3">
         <input className="min-h-11 w-full rounded-xl border border-line bg-surface px-3" type="email" required autoComplete="email" placeholder="Email" value={email} onChange={(event) => setEmail(event.target.value)} />
         <input className="min-h-11 w-full rounded-xl border border-line bg-surface px-3" type="password" required minLength={8} autoComplete="current-password" placeholder="Password" value={password} onChange={(event) => setPassword(event.target.value)} />

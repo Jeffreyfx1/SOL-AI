@@ -1,6 +1,7 @@
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { authClient } from "@/lib/auth/client";
+import { rememberSession } from "@/lib/auth/session-token";
 
 export const Route = createFileRoute("/register")({
   component: Register,
@@ -18,13 +19,23 @@ function Register() {
     event.preventDefault();
     setBusy(true);
     setError(null);
-    const result = await authClient.signUp.email({ email, password, name: name || email, callbackURL: "/app" });
-    setBusy(false);
-    if (result.error) {
-      setError(result.error.message ?? "Registration failed");
-      return;
+    try {
+      const result = await authClient.signUp.email({
+        email: email.trim(),
+        password,
+        name: name.trim() || email.trim(),
+      });
+      if (result.error) {
+        setError(result.error.message ?? "Registration failed");
+        return;
+      }
+      rememberSession(result.data?.token);
+      await navigate({ to: "/app" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Registration failed");
+    } finally {
+      setBusy(false);
     }
-    await navigate({ to: "/app" });
   }
 
   return (

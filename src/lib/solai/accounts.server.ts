@@ -4,7 +4,6 @@ import {
   canSuspend,
   isAdministrator,
   isPublicKey,
-  OPERATOR_EMAIL,
   parseRole,
   parseStatus,
   roleForNewProfile,
@@ -49,6 +48,7 @@ async function audit(db: Sql, actorId: string, action: string, target: string | 
 
 export async function ensureProfile(userId: string, email: string | null, name: string | null): Promise<Profile> {
   const db = await getSql();
+  const adminList = [process.env.SOLAI_ADMIN_EMAILS, process.env.SOLAI_ADMIN_EMAIL].filter(Boolean).join(",");
   const existing = await db.query<{
     user_id: string;
     email: string | null;
@@ -60,21 +60,24 @@ export async function ensureProfile(userId: string, email: string | null, name: 
     notify_risk: boolean;
     notify_market: boolean;
   }>(`select * from user_profiles where user_id = $1`, [userId]);
+  const role = roleForNewProfile(email, adminList);
   if (!existing[0]) {
-    const role = roleForNewProfile(email, process.env.SOLAI_ADMIN_EMAILS);
     await db.query(
       `insert into user_profiles (user_id, email, display_name, role) values ($1,$2,$3,$4)`,
       [userId, email, name, role],
     );
     if (role === "administrator") await audit(db, userId, "bootstrap-admin", userId, email ?? "");
-  } else if (email && existing[0].email !== email) {
-    await db.query(`update user_profiles set email = $2, updated_at = now() where user_id = $1`, [userId, email]);
-  }
-  if (email && email.trim().toLowerCase() === OPERATOR_EMAIL) {
-    await db.query(
-      `update user_profiles set role = 'administrator', status = 'active', email = $2, updated_at = now() where user_id = $1`,
-      [userId, email.trim().toLowerCase()],
-    );
+  } else {
+    if (email && existing[0].email !== email) {
+      await db.query(`update user_profiles set email = $2, updated_at = now() where user_id = $1`, [userId, email]);
+    }
+    if (role === "administrator" && existing[0].role !== "administrator") {
+      await db.query(
+        `update user_profiles set role = 'administrator', status = 'active', updated_at = now() where user_id = $1`,
+        [userId],
+      );
+      await audit(db, userId, "bootstrap-admin", userId, email ?? "");
+    }
   }
   return readProfile(userId);
 }

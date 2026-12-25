@@ -24,13 +24,14 @@ test("a verified fill is stored against the signed-in user", () => {
   assert.match(fills, /where mint = \$1 and side = 'BUY' and simulated = false and user_id = \$2/);
 });
 
-test("the operator wallet can auto-trade and the password stays on the server", () => {
+test("the operator wallet can auto-trade and credentials stay out of the client", () => {
   assert.match(terminal, /saveMyWallet/);
   assert.match(terminal, /nextAutoTrade/);
-  assert.match(terminal, /OPERATOR_EMAIL/);
+  assert.match(terminal, /profile\.role === "administrator"/);
   assert.equal(terminal.includes("operator.server"), false);
-  assert.equal(terminal.includes(""), false);
-  assert.match(operator, /hashPassword/);
-  assert.match(operator, /OPERATOR_EMAIL/);
-  assert.equal(operator.includes("seed"), false);
+  assert.equal(terminal.includes("SOLAI_ADMIN_PASSWORD"), false);
+  assert.match(operator, /SOLAI_ADMIN_PASSWORD/);
+  assert.match(operator, /SOLAI_ADMIN_EMAIL/);
+  assert.equal(operator.includes("OPERATOR_PASSWORD ="), false);
+  assert.equal(operator.includes("gmail.com"), false);
 });

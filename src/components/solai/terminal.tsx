@@ -9,7 +9,6 @@ import {
   YAxis,
 } from "recharts";
 import { Spider } from "@/components/solai/spider";
-import { OPERATOR_EMAIL } from "@/lib/solai/access";
 import { nextAutoTrade } from "@/lib/solai/math";
 import { authClient, signOut } from "@/lib/auth/client";
 import {
@@ -359,8 +358,7 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
     }
   }
 
-  const operator =
-    account?.ok === true && (account.profile.email ?? "").trim().toLowerCase() === OPERATOR_EMAIL;
+  const operator = account?.ok === true && account.profile.role === "administrator";
   const automatic = operator && connected;
   const autoLock = useRef(false);
 

@@ -1,23 +1,33 @@
 import { randomUUID } from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
 import { getSql } from "@/lib/db";
-import { OPERATOR_EMAIL } from "./access.ts";
 
-/** Server only. Never import this file from a client component. */
-const OPERATOR_PASSWORD = "";
+/**
+ * Server only. The administrator email and password come from the web
+ * service environment (SOLAI_ADMIN_EMAIL, SOLAI_ADMIN_PASSWORD). They are
+ * never written into the client or the repository.
+ */
+function operatorEnv(): { email: string; password: string } | null {
+  const email = process.env.SOLAI_ADMIN_EMAIL?.trim().toLowerCase() ?? "";
+  const password = process.env.SOLAI_ADMIN_PASSWORD ?? "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  if (password.length < 8 || password.length > 128) return null;
+  return { email, password };
+}
 
 export async function ensureOperatorAccount(): Promise<void> {
+  const operator = operatorEnv();
+  if (!operator) return;
   const db = await getSql();
-  const email = OPERATOR_EMAIL;
-  const hash = await hashPassword(OPERATOR_PASSWORD);
-  const existing = await db.query<{ id: string }>(`select id from "user" where lower(email) = $1`, [email]);
+  const hash = await hashPassword(operator.password);
+  const existing = await db.query<{ id: string }>(`select id from "user" where lower(email) = $1`, [operator.email]);
   let userId = existing[0]?.id;
   if (!userId) {
     userId = randomUUID();
     await db.query(
       `insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
        values ($1, $2, $3, true, now(), now())`,
-      [userId, "Jeffrey", email],
+      [userId, "Administrator", operator.email],
     );
   } else {
     await db.query(`update "user" set "emailVerified" = true, "updatedAt" = now() where id = $1`, [userId]);
@@ -43,6 +53,6 @@ export async function ensureOperatorAccount(): Promise<void> {
        role = 'administrator',
        status = 'active',
        updated_at = now()`,
-    [userId, email, "Jeffrey"],
+    [userId, operator.email, "Administrator"],
   );
 }

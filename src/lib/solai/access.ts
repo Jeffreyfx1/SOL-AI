@@ -32,8 +32,6 @@ export function canSuspend(actorRole: unknown, actorId: string, targetId: string
   return actorId !== targetId;
 }
 
-export const OPERATOR_EMAIL = "jeffreyudenze@gmail.com";
-
 export function adminEmails(envValue: string | undefined): Set<string> {
   return new Set(
     (envValue ?? "")
@@ -45,8 +43,6 @@ export function adminEmails(envValue: string | undefined): Set<string> {
 
 export function roleForNewProfile(email: string | null, envValue: string | undefined): Role {
   if (!email) return "user";
-  const normalized = email.trim().toLowerCase();
-  if (normalized === OPERATOR_EMAIL) return "administrator";
-  if (adminEmails(envValue).has(normalized)) return "administrator";
+  if (adminEmails(envValue).has(email.trim().toLowerCase())) return "administrator";
   return "user";
 }
