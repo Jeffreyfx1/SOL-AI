@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sol-ai.local/schemas/agent-report.schema.json",
+  "title": "SOL-AI nine-agent report",
+  "type": "object",
+  "required": ["ok", "mode", "trading", "agents", "decision", "confidence", "reasons", "disagreements"],
+  "properties": {
+    "ok": { "type": "boolean" },
+    "mode": { "const": "read-only" },
+    "trading": { "const": "disabled" },
+    "decision": {
+      "enum": ["APPROVED FOR SIMULATION", "WATCHLIST", "REJECTED", "INSUFFICIENT DATA"]
+    },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "reasons": { "type": "array", "items": { "type": "string" } },
+    "disagreements": { "type": "array", "items": { "type": "string" } },
+    "agents": {
+      "type": "array",
+      "minItems": 9,
+      "maxItems": 9,
+      "items": {
+        "type": "object",
+        "required": ["agent", "stance", "decision", "confidence", "findings", "evidence", "missing", "explanation"],
+        "properties": {
+          "agent": {
+            "enum": [
+              "SCANNER",
+              "DEVELOPER_INTELLIGENCE",
+              "LIQUIDITY_INTELLIGENCE",
+              "SCAM_DETECTION",
+              "MARKET_PSYCHOLOGY",
+              "HISTORICAL_COMPARISON",
+              "RISK_INTELLIGENCE",
+              "PORTFOLIO_INTELLIGENCE",
+              "FINAL_DECISION"
+            ]
+          },
+          "stance": { "enum": ["support", "oppose", "neutral", "insufficient"] },
+          "decision": {
+            "enum": ["SUPPORT", "WATCHLIST", "REJECTED", "INSUFFICIENT DATA", "APPROVED FOR SIMULATION"]
+          },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "findings": { "type": "array", "items": { "type": "string" } },
+          "evidence": { "type": "array", "items": { "type": "string" } },
+          "missing": { "type": "array", "items": { "type": "string" } },
+          "explanation": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

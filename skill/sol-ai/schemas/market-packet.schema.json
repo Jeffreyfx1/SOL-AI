@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sol-ai.local/schemas/market-packet.schema.json",
+  "title": "SOL-AI review input",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["packet"],
+  "properties": {
+    "packet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mint", "sources", "sourceErrors", "rugDangers", "rugWarnings"],
+      "properties": {
+        "mint": { "type": "string", "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$" },
+        "symbol": { "type": "string" },
+        "name": { "type": "string" },
+        "priceUsd": { "type": ["number", "null"] },
+        "liquidityUsd": { "type": ["number", "null"] },
+        "volume24h": { "type": ["number", "null"] },
+        "holders": { "type": ["number", "null"] },
+        "buys24h": { "type": ["integer", "null"] },
+        "sells24h": { "type": ["integer", "null"] },
+        "marketCap": { "type": ["number", "null"] },
+        "topHolderPct": { "type": ["number", "null"] },
+        "devWallet": { "type": ["string", "null"] },
+        "devBalancePct": { "type": ["number", "null"] },
+        "devMigrations": { "type": ["integer", "null"] },
+        "devMints": { "type": ["integer", "null"] },
+        "mintAuthorityEnabled": { "type": ["boolean", "null"] },
+        "freezeAuthorityEnabled": { "type": ["boolean", "null"] },
+        "organicScore": { "type": ["number", "null"] },
+        "organicLabel": { "type": ["string", "null"] },
+        "createdAt": { "type": ["string", "null"] },
+        "priceChange1h": { "type": ["number", "null"] },
+        "liquidityChange24h": { "type": ["number", "null"] },
+        "hasTwitter": { "type": "boolean" },
+        "hasWebsite": { "type": "boolean" },
+        "description": { "type": ["string", "null"] },
+        "rugScoreNormalised": { "type": ["number", "null"] },
+        "rugDangers": { "type": "array", "items": { "type": "string" } },
+        "rugWarnings": { "type": "array", "items": { "type": "string" } },
+        "pairAddress": { "type": ["string", "null"] },
+        "dex": { "type": ["string", "null"] },
+        "sources": { "type": "array", "items": { "type": "string" } },
+        "sourceErrors": { "type": "array", "items": { "type": "string" } },
+        "devHistoryNote": { "type": ["string", "null"] }
+      }
+    },
+    "portfolio": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["cashUsd", "positionUsd", "alreadyHeld"],
+      "properties": {
+        "cashUsd": { "type": "number" },
+        "positionUsd": { "type": "number" },
+        "openPositions": { "type": "integer" },
+        "exposureUsd": { "type": "number" },
+        "maxDrawdown": { "type": "number" },
+        "alreadyHeld": { "type": "boolean" }
+      }
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["mint"],
+        "properties": {
+          "mint": { "type": "string" },
+          "symbol": { "type": "string" },
+          "logLiq": { "type": ["number", "null"] },
+          "logVol": { "type": ["number", "null"] },
+          "holders": { "type": ["number", "null"] },
+          "topPct": { "type": ["number", "null"] },
+          "chg1h": { "type": ["number", "null"] },
+          "laterReturn": { "type": ["number", "null"] }
+        }
+      }
+    }
+  }
+}
