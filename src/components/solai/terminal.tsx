@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Area,
   AreaChart,
@@ -78,6 +78,7 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
   const [armed, setArmed] = useState(false);
   const [mintInput, setMintInput] = useState(focusMint ?? "");
   const [analysisNote, setAnalysisNote] = useState<string | null>(null);
+  const [charts, setCharts] = useState(false);
   const [browser, setBrowser] = useState(false);
   const swapLock = useRef(false);
   const leaving = useRef(false);
@@ -503,6 +504,68 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
   );
 }
 
+function equityPoints(dash: Dash | null): { t: string; equity: number }[] {
+  const rows = dash && Array.isArray(dash.equity) ? dash.equity : [];
+  const points: { t: string; equity: number }[] = [];
+  for (const point of rows) {
+    if (!point) continue;
+    const equity = Number(point.equity);
+    const stamp = typeof point.t === "string" ? point.t : "";
+    if (typeof stamp !== "string" || !stamp || !Number.isFinite(equity)) continue;
+    points.push({ t: stamp, equity });
+  }
+  return points;
+}
+
+class ChartBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+  render() {
+    if (this.state.failed) {
+      return (
+        <p className="p-4 text-sm text-warn">
+          The chart could not be drawn. Balances, agents, and wallet controls are still available.
+        </p>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function EquityChart({
+  dash,
+  ready,
+  stroke,
+  empty,
+}: {
+  dash: Dash | null;
+  ready: boolean;
+  stroke: string;
+  empty: string;
+}) {
+  if (!dash) return <p className="p-4 text-sm text-muted">Loading ledger…</p>;
+  if (!ready) return <p className="p-4 text-sm text-muted">Preparing the chart…</p>;
+  const series = equityPoints(dash);
+  if (series.length < 2) return <p className="p-4 text-sm text-muted">{empty}</p>;
+  return (
+    <ChartBoundary>
+      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+        <AreaChart data={series}>
+          <XAxis dataKey="t" hide />
+          <YAxis hide domain={["auto", "auto"]} />
+          <Tooltip
+            contentStyle={{ background: "#101826", border: "1px solid #243246", fontSize: 12 }}
+            formatter={(value) => [money(Number(value)), "Ledger equity"]}
+          />
+          <Area dataKey="equity" stroke={stroke} fill={`${stroke}22`} isAnimationActive={false} />
+        </AreaChart>
+      </ResponsiveContainer>
+    </ChartBoundary>
+  );
+}
+
 function Stat({ label, value, hint, tone = "text-fg" }: { label: string; value: string; hint: string; tone?: string }) {
   return (
     <div className="rounded-2xl border border-line bg-surface px-3 py-3">
@@ -524,21 +587,12 @@ function Overview({ dash, charts, onScan }: { dash: Dash | null; charts: boolean
       </div>
       <p className="text-sm text-muted">{dash?.persistenceNote}</p>
       <div className="h-44 rounded-2xl border border-line bg-surface p-2">
-        {charts && (dash?.equity.length ?? 0) > 1 ? (
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={dash?.equity ?? []}>
-              <XAxis dataKey="t" hide />
-              <YAxis hide domain={["auto", "auto"]} />
-              <Tooltip
-                contentStyle={{ background: "#101826", border: "1px solid #243246", fontSize: 12 }}
-                formatter={(value) => [money(Number(value)), "Ledger equity"]}
-              />
-              <Area dataKey="equity" stroke="#3ee0ff" fill="#3ee0ff22" />
-            </AreaChart>
-          </ResponsiveContainer>
-        ) : (
-          <p className="p-4 text-sm text-muted">The chart is the old paper ledger. Live swaps appear in History after your wallet signs them.</p>
-        )}
+        <EquityChart
+          dash={dash}
+          ready={charts}
+          stroke="#3ee0ff"
+          empty="The chart is the old paper ledger. It stays empty until two equity points exist. Live swaps appear in History after your wallet signs them."
+        />
       </div>
       <ul className="space-y-2">
         {(dash?.live.recent ?? []).slice(0, 5).map((event) => (
@@ -753,17 +807,18 @@ function History({ dash, charts }: { dash: Dash | null; charts: boolean }) {
   return (
     <div className="space-y-2">
       <p className="text-sm text-muted">Rows marked on-chain were signed by your wallet. Older rows were paper fills and were not sent.</p>
-      {charts && (dash?.equity.length ?? 0) > 1 ? (
+      {charts ? (
         <div className="h-36 rounded-2xl border border-line bg-surface p-2">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={dash?.equity ?? []}>
-              <XAxis dataKey="t" hide />
-              <YAxis hide domain={["auto", "auto"]} />
-              <Area dataKey="equity" stroke="#9b6dff" fill="#9b6dff22" />
-            </AreaChart>
-          </ResponsiveContainer>
+          <EquityChart
+            dash={dash}
+            ready={charts}
+            stroke="#9b6dff"
+            empty="Not enough equity points for a history chart yet."
+          />
         </div>
-      ) : null}
+      ) : (
+        <p className="text-sm text-muted">Preparing the history chart…</p>
+      )}
       {(dash?.trades ?? []).map((trade) => (
         <article key={trade.id} className="rounded-2xl border border-line bg-surface px-3 py-3 text-sm">
           <div className="flex justify-between">
