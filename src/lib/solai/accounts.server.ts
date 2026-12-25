@@ -374,3 +374,19 @@ export async function adminSetConfig(
   }
   return { ok: true as const };
 }
+
+export async function adminDelete(actorId: string, targetId: string) {
+  const actor = await requireAdmin(actorId);
+  if (actor.userId === targetId) return { ok: false as const, error: "Delete your own account from the terminal, not this desk." };
+  if (!rateLimit(`admin:${actorId}`, 30, 60_000)) return { ok: false as const, error: "Too many admin changes." };
+  const db = await getSql();
+  await audit(db, actorId, "delete-account", targetId, "administrator deleted the account");
+  await db.query(`delete from user_notifications where user_id = $1`, [targetId]);
+  await db.query(`delete from user_watchlist where user_id = $1`, [targetId]);
+  await db.query(`delete from user_wallets where user_id = $1`, [targetId]);
+  await db.query(`delete from user_profiles where user_id = $1`, [targetId]);
+  await db.query(`delete from "session" where "userId" = $1`, [targetId]);
+  await db.query(`delete from "account" where "userId" = $1`, [targetId]);
+  await db.query(`delete from "user" where id = $1`, [targetId]);
+  return { ok: true as const };
+}

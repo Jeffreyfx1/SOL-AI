@@ -105,6 +105,14 @@ export const adminConfig = createServerFn({ method: "POST" })
     return adminSetConfig(context.userId, data);
   });
 
+export const adminDeleteUser = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { userId: string }) => ({ userId: input?.userId?.trim() ?? "" }))
+  .handler(async ({ data, context }) => {
+    const { adminDelete } = await import("./accounts.server.ts");
+    return adminDelete(context.userId, data.userId);
+  });
+
 export const adminRole = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { userId: string; role: string }) => ({

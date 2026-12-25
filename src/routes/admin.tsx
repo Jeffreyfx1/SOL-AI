@@ -1,6 +1,6 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { adminConfig, adminDesk, adminRole, adminStatus } from "@/lib/solai/account-api";
+import { adminConfig, adminDeleteUser, adminDesk, adminRole, adminStatus } from "@/lib/solai/account-api";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 
@@ -105,6 +105,9 @@ function AdminPage() {
                     </button>
                     <button type="button" className="min-h-11 rounded-full border border-line px-3 text-xs" onClick={() => void adminRole({ data: { userId: person.user_id, role: person.role === "administrator" ? "user" : "administrator" } }).then((result) => { if (!result.ok) setError(result.error); return reload(); })}>
                       {person.role === "administrator" ? "Make user" : "Make admin"}
+                    </button>
+                    <button type="button" className="min-h-11 rounded-full border border-bad/40 px-3 text-xs text-bad" onClick={() => { if (!window.confirm("Delete this account? The wallet itself is not touched.")) void adminDeleteUser({ data: { userId: person.user_id } }).then((result) => { if (!result.ok) setError(result.error); return reload(); }); }}>
+                      Delete
                     </button>
                   </div>
                 </div>
