@@ -200,6 +200,20 @@ export async function saveDecision(
     `update tokens set last_decision = $2, last_confidence = $3, classification = $2, updated_at = now() where mint = $1`,
     [mint, decision.decision, decision.confidence],
   );
+  const kind =
+    decision.decision === "APPROVED FOR SIMULATION" ? "approved" : decision.decision === "REJECTED" ? "rejected" : "decision";
+  const message = `${mint.slice(0, 4)}…${mint.slice(-4)} ${decision.decision}`.slice(0, 240);
+  await db.query(
+    `insert into user_notifications (user_id, kind, message)
+     select user_id, $1, $2 from user_profiles
+     where status = 'active'
+       and (
+         ($1 = 'approved' and notify_approvals)
+         or ($1 = 'rejected' and notify_rejections)
+         or ($1 = 'decision' and notify_risk)
+       )`,
+    [kind, message],
+  );
   return rows[0]?.id ?? null;
 }
 

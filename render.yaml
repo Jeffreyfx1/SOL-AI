@@ -40,6 +40,14 @@ services:
         sync: false
       - key: BIRDEYE_API_KEY
         sync: false
+      # Comma-separated emails that become administrator on first profile create.
+      # Later role changes are done by an existing administrator. Never a frontend flag.
+      - key: SOLAI_ADMIN_EMAILS
+        sync: false
+      # Must be true on this service so sessions are real. The static site build
+      # treats a missing VITE_AUTH_ENABLED as on. Set it true there as well.
+      - key: VITE_AUTH_ENABLED
+        value: "true"
 
   - type: web
     name: sol-ai-web
@@ -62,3 +70,5 @@ services:
         value: production
       - key: NODE_VERSION
         value: "22"
+      - key: VITE_AUTH_ENABLED
+        value: "true"

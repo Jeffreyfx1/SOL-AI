@@ -898,11 +898,13 @@ export async function recordLiveFill(input: {
   amountUsd: number;
   price: number | null;
   slippageBps: number;
+  userId: string;
 }) {
   if (!/^[1-9A-HJ-NP-Za-km-z]{64,100}$/.test(input.signature) || !isPublicKey(input.mint)) {
     return { ok: false as const, error: "Missing a real signature or mint." };
   }
   if (input.side !== "BUY" && input.side !== "SELL") return { ok: false as const, error: "Side must be BUY or SELL." };
+  if (!input.userId) return { ok: false as const, error: "Sign in before recording a fill." };
   const amountUsd = Number(input.amountUsd);
   if (!Number.isFinite(amountUsd) || amountUsd < 0 || amountUsd > 10_000) {
     return { ok: false as const, error: "Trade size was rejected." };
@@ -914,8 +916,10 @@ export async function recordLiveFill(input: {
   let pnl: number | null = null;
   if (input.side === "SELL") {
     const buy = await db.query<{ amount_usd: number }>(
-      `select amount_usd from paper_trades where mint = $1 and side = 'BUY' and simulated = false order by created_at desc limit 1`,
-      [input.mint],
+      `select amount_usd from paper_trades
+       where mint = $1 and side = 'BUY' and simulated = false and user_id = $2
+       order by created_at desc limit 1`,
+      [input.mint, input.userId],
     );
     if (buy[0]) pnl = amountUsd - Number(buy[0].amount_usd);
   }
@@ -923,8 +927,8 @@ export async function recordLiveFill(input: {
   const tokens = price > 0 ? amountUsd / price : 0;
   await db.query(
     `insert into paper_trades (
-       mint, symbol, side, amount_usd, price, effective_price, fee_usd, slippage_bps, tokens, pnl_usd, reason, signal, simulated
-     ) values ($1,$2,$3,$4,$5,$5,0,$6,$7,$8,$9,'LIVE',false)`,
+       mint, symbol, side, amount_usd, price, effective_price, fee_usd, slippage_bps, tokens, pnl_usd, reason, signal, simulated, user_id
+     ) values ($1,$2,$3,$4,$5,$5,0,$6,$7,$8,$9,'LIVE',false,$10)`,
     [
       input.mint,
       input.symbol.slice(0, 32) || "?",
@@ -935,10 +939,15 @@ export async function recordLiveFill(input: {
       tokens,
       pnl,
       reason,
+      input.userId,
     ],
   );
+  await db.query(
+    `insert into user_notifications (user_id, kind, message)
+     select $1, 'wallet', $2 from user_profiles where user_id = $1`,
+    [input.userId, `${input.side} ${input.symbol || "token"} recorded.`.slice(0, 240)],
+  );
   await logActivity(db, "info", "wallet", `Live ${input.side} ${input.symbol} ${reason}`, input.mint);
-  await notify(db, "Live swap sent", `${input.side} ${input.symbol}. Confirm it in your wallet history.`);
   publish({ type: "trade", message: `Live ${input.side} ${input.symbol}.`, mint: input.mint });
   return { ok: true as const, duplicate: false };
 }

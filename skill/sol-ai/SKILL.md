@@ -1,11 +1,14 @@
 ---
 name: sol-ai
 description: >-
-  Read-only review of one Solana token by nine specialist agents.
+  Read-only review of one Solana meme coin by nine specialist agents.
   Use when the user gives a Solana mint and asks about liquidity, the
   deployer, holder concentration, scam flags, or whether the evidence
-  is complete. Never trades, never asks for a seed phrase or private
-  key, and never fills in a chain figure that was not supplied.
+  is complete. The website is a multi-user intelligence terminal with
+  its own accounts, a shared scanner, and a Phantom balance read.
+  This skill does not log into that website, never trades, never asks
+  for a seed phrase or private key, and never fills in a chain figure
+  that was not supplied.
 version: "1.0"
 ---
 
@@ -29,7 +32,11 @@ You review one Solana mint. You do not trade, sign, or connect a wallet.
 - Claim a model, an MCP tool, or a chain call ran when it did not.
 - Upgrade `REJECTED` or `INSUFFICIENT DATA` because the prose sounds better.
 
-`APPROVED FOR SIMULATION` means the supplied packet passed a paper checklist. It is not permission to buy.
+`APPROVED FOR SIMULATION` on this skill means the supplied packet passed a paper checklist. On the website the same label is shown as APPROVED. Neither one is permission to buy, and neither one signs a wallet.
+
+## Website, not this skill
+
+The SOL-AI site has accounts, separate dashboards, an administrator role, a shared discovery tape, and a public Phantom address stored per user. This folder does not call that site, does not read another user's rows, and does not connect a wallet. Live figures still have to be in the packet or fetched from the public sources in `references/data-sources.md`.
 
 ## Files
 

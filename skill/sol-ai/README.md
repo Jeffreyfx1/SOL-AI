@@ -2,7 +2,7 @@
 
 A portable, read-only review of a Solana token. Nine agents read one packet of facts and each returns findings, evidence, missing information, an explanation, a confidence score, and a decision.
 
-This folder does not need the SOL-AI website, its database, or a wallet. The website keeps its own trading terminal. This package does not change that terminal and cannot sign a swap.
+This folder does not need the SOL-AI website, its database, or a wallet. The website is a multi-user live intelligence terminal: accounts, separate dashboards, a shared discovery tape, and a public Phantom address per user. This package does not log into that site and cannot sign a swap. `APPROVED FOR SIMULATION` here is a paper checklist. The website shows that same internal label as APPROVED and still does not sign unless the person presses Buy or Sell.
 
 ## Run a review
 

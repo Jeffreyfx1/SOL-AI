@@ -9,19 +9,28 @@
 
 No database URL, API key, or wallet is required for that path.
 
-## Stays on the original backend
+## What the website adds
 
-The website in this repository is a separate product. This skill does not call it and does not replace it.
+The site is a multi-user intelligence terminal. Market discovery is shared. These rows are private and scoped by the signed-in user id on the server:
+
+- Account profile, role, and suspension status
+- Linked public wallet address
+- Watchlist
+- Notification preferences and notification rows
+
+An administrator is an account whose email is listed in `SOLAI_ADMIN_EMAILS`, or a role later set by an existing administrator. The role is checked on the server. Administrators do not receive seed phrases or private keys. There are none to receive.
+
+Phantom on the site is read-only unless the person presses Buy or Sell and approves the signature in the wallet. The tentacle queue advances the agent reading by itself. It does not sign.
+
+## Stays off this skill
 
 | Website capability | Why it is not in the skill |
 |---|---|
+| Registration, sessions, and the administrator desk | Needs the site database and cookies |
 | Background discovery loop and Postgres snapshots | Needs `DATABASE_URL` and the server process |
-| Equity chart, paper ledger, and stored similar-token history | Those rows live in the website database. Pass history into the skill only when the caller already has it |
-| Birdeye and Helius enrichments | Optional server keys. The skill must not embed or request them |
-| Wallet connect, Jupiter swap build, and signed sends | Real-money execution. Disabled in this skill even if the website can do it when a person arms their own wallet |
-| Server-sent events and the dashboard | Private session of the deployed app |
-
-If the user wants a live swap, say that this skill will not build or send one. Do not ask them to move that action into the skill.
+| Per-user watchlists and notifications | Private rows |
+| Wallet connect and optional Jupiter swap build | The person signs in Phantom. This skill never builds a transaction |
+| Birdeye and Helius | Optional server keys. The skill must not embed or request them |
 
 ## Boundaries
 

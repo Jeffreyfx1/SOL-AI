@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { authMiddleware } from "@/lib/auth/middleware";
 
 const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
@@ -35,6 +36,7 @@ export const analyseToken = createServerFn({ method: "POST" })
   });
 
 export const saveSettings = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: {
     positionUsd?: number;
     autoTrade?: boolean;
@@ -42,7 +44,16 @@ export const saveSettings = createServerFn({ method: "POST" })
     monitorSeconds?: number;
     animated?: boolean;
   }) => input ?? {})
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const privileged =
+      data.monitorSeconds != null || data.positionUsd != null || data.autoTrade != null || data.feeBps != null;
+    if (privileged) {
+      const { readProfile } = await import("./accounts.server.ts");
+      const profile = await readProfile(context.userId);
+      if (profile.role !== "administrator" || profile.status !== "active") {
+        throw new Error("Administrator only.");
+      }
+    }
     const { updateSettings } = await import("./engine.server.ts");
     return updateSettings(data);
   });
@@ -93,6 +104,7 @@ export const submitSignedTransaction = createServerFn({ method: "POST" })
   });
 
 export const recordLiveFill = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((input: {
     signature: string;
     mint: string;
@@ -117,7 +129,7 @@ export const recordLiveFill = createServerFn({ method: "POST" })
       slippageBps: Number(input.slippageBps),
     };
   })
-  .handler(async ({ data }) => {
-    const { recordLiveFill: record } = await import("./engine.server.ts");
-    return record(data);
+  .handler(async ({ data, context }) => {
+    const { recordLiveFill: save } = await import("./engine.server.ts");
+    return save({ ...data, userId: context.userId });
   });

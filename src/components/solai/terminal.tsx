@@ -9,6 +9,7 @@ import {
   YAxis,
 } from "recharts";
 import { Spider } from "@/components/solai/spider";
+import { authClient, signOut } from "@/lib/auth/client";
 import {
   analyseToken,
   clearNotes,
@@ -21,7 +22,16 @@ import {
   scanNow,
   submitSignedTransaction,
 } from "@/lib/solai/api";
-import { exitSignal } from "@/lib/solai/math";
+import {
+  clearMyWallet,
+  deleteMyAccount,
+  markMyNotes,
+  myDesk,
+  myFills,
+  saveMyPrefs,
+  saveMyWallet,
+  setMyWatch,
+} from "@/lib/solai/account-api";
 import {
   connectInjected,
   consumePhantomReturn,
@@ -38,6 +48,8 @@ import {
 type Dash = Awaited<ReturnType<typeof fetchDashboard>>;
 type Detail = Awaited<ReturnType<typeof fetchToken>>;
 type Wallet = Awaited<ReturnType<typeof readChainWallet>>;
+type Account = Awaited<ReturnType<typeof myDesk>>;
+type Fill = Awaited<ReturnType<typeof myFills>>[number];
 
 const TABS = ["Overview", "Discover", "Agents", "Book", "History", "Backtest", "Log", "Settings"] as const;
 type Tab = (typeof TABS)[number];
@@ -84,14 +96,25 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
   const [address, setAddress] = useState("");
   const [connected, setConnected] = useState(false);
   const [walletName, setWalletName] = useState<string | null>(null);
-  const [armed, setArmed] = useState(false);
+  const [readingAgent, setReadingAgent] = useState("SCANNER");
   const [mintInput, setMintInput] = useState(focusMint ?? "");
   const [analysisNote, setAnalysisNote] = useState<string | null>(null);
   const [charts, setCharts] = useState(false);
   const [browser, setBrowser] = useState(false);
-  const swapLock = useRef(false);
+  const [account, setAccount] = useState<Account | null>(null);
+  const [fills, setFills] = useState<Fill[]>([]);
   const leaving = useRef(false);
-  const skipped = useRef(new Set<string>());
+
+  async function refreshAccount() {
+    try {
+      const desk = await myDesk();
+      setAccount(desk);
+      setAddress((current) => current || (desk.ok ? (desk.wallet ?? "") : current));
+      if (desk.ok) setFills(await myFills());
+    } catch {
+      /* Shared market data still loads if the account tables are unavailable. */
+    }
+  }
 
   async function load() {
     try {
@@ -101,6 +124,20 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Dashboard request failed");
     }
+    await refreshAccount();
+  }
+
+  async function attachWallet(next: string, name: string) {
+    setAddress(next);
+    setConnected(true);
+    setWalletName(name);
+    setWallet(await readChainWallet({ data: { address: next } }));
+    const saved = await saveMyWallet({ data: { address: next } }).catch(() => ({
+      ok: false as const,
+      error: "The public address was not saved to this account.",
+    }));
+    if (!saved.ok) setError(saved.error);
+    await refreshAccount();
   }
 
   useEffect(() => {
@@ -124,10 +161,7 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
       const returned = consumePhantomReturn();
       if (returned.kind === "error") setError(returned.message);
       if (returned.kind === "connected") {
-        setAddress(returned.address);
-        setConnected(true);
-        setWalletName("Phantom");
-        setWallet(await readChainWallet({ data: { address: returned.address } }));
+        await attachWallet(returned.address, "Phantom");
       }
       if (returned.kind === "signed") {
         const pending = takePending();
@@ -146,25 +180,14 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
             },
           });
           const stored = sessionStorage.getItem("solai.wallet");
-          if (stored) {
-            setAddress(stored);
-            setConnected(true);
-            setWalletName("Phantom");
-            setWallet(await readChainWallet({ data: { address: stored } }));
-          }
+          if (stored) await attachWallet(stored, "Phantom");
           await load();
         }
       }
       if (returned.kind === "ignore") {
         const trusted = await reconnectTrusted();
-        if (!cancel && trusted) {
-          setAddress(trusted);
-          setConnected(true);
-          setWalletName(injectedWallet()?.name ?? "Wallet");
-          setWallet(await readChainWallet({ data: { address: trusted } }));
-        }
+        if (!cancel && trusted) await attachWallet(trusted, injectedWallet()?.name ?? "Wallet");
       }
-      if (!cancel) setArmed(sessionStorage.getItem("solai-live") === "1");
     })();
     return () => {
       cancel = true;
@@ -186,10 +209,7 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
     try {
       if (injectedWallet()) {
         const next = await connectInjected();
-        setAddress(next);
-        setConnected(true);
-        setWalletName(injectedWallet()?.name ?? "Wallet");
-        setWallet(await readChainWallet({ data: { address: next } }));
+        await attachWallet(next, injectedWallet()?.name ?? "Wallet");
         return;
       }
       startPhantomConnect();
@@ -200,11 +220,13 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
 
   async function disconnect() {
     await disconnectWallet();
+    await clearMyWallet().catch(() => undefined);
     setConnected(false);
     setWallet(null);
     setWalletName(null);
+    setAddress("");
     sessionStorage.removeItem("solai-live");
-    setArmed(false);
+    await refreshAccount();
   }
 
   async function trade(side: "BUY" | "SELL", mint: string, symbol: string, price: number | null, sellRaw?: string): Promise<boolean> {
@@ -266,44 +288,6 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
     }
   }
 
-  useEffect(() => {
-    if (!armed || !connected || !address || !dash || busy || swapLock.current || leaving.current) return;
-    const liveBuys = new Set(
-      dash.trades.filter((tradeRow) => tradeRow.side === "BUY" && tradeRow.simulated === false).map((tradeRow) => tradeRow.mint),
-    );
-    const held = new Map((wallet?.holdings ?? []).map((holding) => [holding.mint, holding]));
-    const exit = [...held.values()].find((holding) => {
-      const buy = dash.trades.find((tradeRow) => tradeRow.mint === holding.mint && tradeRow.side === "BUY" && tradeRow.simulated === false);
-      const token = dash.tokens.find((row) => row.mint === holding.mint);
-      const mark = token?.price_usd == null ? null : Number(token.price_usd);
-      if (!buy || mark == null) return false;
-      return exitSignal({
-        pnlUsd: holding.amount * mark - Number(buy.amount_usd),
-        costUsd: Number(buy.amount_usd),
-        entryLiquidity: null,
-        liquidityNow: token?.liquidity_usd == null ? null : Number(token.liquidity_usd),
-      });
-    });
-    const approved = dash.tokens.find(
-      (token) => isApproved(token.last_decision) && !liveBuys.has(token.mint) && !held.has(token.mint),
-    );
-    const job = exit
-      ? { side: "SELL" as const, mint: exit.mint, symbol: exit.symbol ?? exit.mint.slice(0, 4), raw: exit.raw }
-      : approved
-        ? { side: "BUY" as const, mint: approved.mint, symbol: approved.symbol || approved.mint.slice(0, 4), raw: undefined }
-        : null;
-    if (!job || skipped.current.has(`${job.side}:${job.mint}`)) return;
-    swapLock.current = true;
-    const key = `${job.side}:${job.mint}`;
-    void trade(job.side, job.mint, job.symbol, null, job.raw)
-      .then((ok) => {
-        if (!ok) skipped.current.add(key);
-      })
-      .finally(() => {
-        swapLock.current = false;
-      });
-  }, [armed, connected, address, dash, busy, wallet]);
-
   async function lookup() {
     setBusy(true);
     setError(null);
@@ -354,19 +338,17 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
 
   const animated = dash?.settings.animated !== false;
   const symbols = (dash?.tokens ?? []).map((token) => token.symbol).filter(Boolean).slice(0, 4);
-  const liveBuys = new Set(
-    (dash?.trades ?? []).filter((tradeRow) => tradeRow.side === "BUY" && tradeRow.simulated === false).map((tradeRow) => tradeRow.mint),
-  );
+  const liveBuys = new Set(fills.filter((row) => row.side === "BUY").map((row) => row.mint));
   const heldMints = new Set((wallet?.holdings ?? []).map((holding) => holding.mint));
   const openLive = (dash?.tokens ?? []).find((token) => liveBuys.has(token.mint) && heldMints.has(token.mint));
   const nextApproved = (dash?.tokens ?? []).find(
     (token) => isApproved(token.last_decision) && !liveBuys.has(token.mint) && !heldMints.has(token.mint),
   );
   const chartToken = openLive ?? nextApproved ?? (dash?.tokens ?? []).find((token) => isApproved(token.last_decision)) ?? null;
-  const livePnl = (dash?.trades ?? [])
-    .filter((tradeRow) => tradeRow.side === "SELL" && tradeRow.simulated === false && tradeRow.pnl_usd != null)
-    .reduce((sum, tradeRow) => sum + Number(tradeRow.pnl_usd), 0);
-  const ticket = dash?.settings.positionUsd ?? 2;
+  const livePnl = fills
+    .filter((row) => row.side === "SELL" && row.pnl_usd != null)
+    .reduce((sum, row) => sum + Number(row.pnl_usd), 0);
+  const watching = account?.ok ? account.watchlist.includes(detail?.found ? detail.token.mint : "") : false;
 
   return (
     <div className="min-h-screen bg-bg text-fg">
@@ -390,6 +372,18 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
             >
               {connected ? `${walletName ?? "Wallet"} linked` : "Connect wallet"}
             </button>
+            <button
+              type="button"
+              onClick={() => void signOut("/")}
+              className="min-h-11 rounded-full border border-line px-3 text-xs text-muted"
+            >
+              Log out
+            </button>
+            {account?.ok && account.profile.role === "administrator" ? (
+              <Link to="/admin" className="min-h-11 rounded-full border border-line px-3 py-3 text-xs text-cyan">
+                Admin
+              </Link>
+            ) : null}
             {browser && !injectedWallet() ? (
               <button
                 type="button"
@@ -410,6 +404,15 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
         {error ? (
           <p className="mb-3 rounded-xl border border-bad/40 bg-surface px-3 py-2 text-sm text-bad">{error}</p>
         ) : null}
+        {account && !account.ok ? (
+          <p className="mb-3 rounded-xl border border-bad/40 bg-surface px-3 py-2 text-sm text-bad">{account.error}</p>
+        ) : null}
+        {account?.ok && account.maintenance ? (
+          <p className="mb-3 rounded-xl border border-warn/40 bg-surface px-3 py-2 text-sm text-warn">Maintenance mode is on. Discovery may pause.</p>
+        ) : null}
+        {account?.ok && account.announcement ? (
+          <p className="mb-3 rounded-xl border border-line bg-surface px-3 py-2 text-sm">{account.announcement}</p>
+        ) : null}
 
         <section className="rounded-2xl border border-line bg-surface p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
@@ -422,7 +425,10 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
               {animated ? "Animated mode" : "Minimal mode"}
             </button>
           </div>
-          <Spider active={dash?.live.activeAgents ?? []} animated={animated} symbols={symbols} />
+          <Spider active={dash?.live.activeAgents ?? []} animated={animated} symbols={symbols} onFocus={setReadingAgent} />
+          <p className="mt-1 text-sm text-muted">
+            {dash?.agents.find((agent) => agent.agent === readingAgent)?.explanation ?? "Waiting for that agent's report."}
+          </p>
           <p className="mt-2 font-mono text-[11px] text-muted">
             {dash?.live.lastCycleAt ? `Last cycle ${new Date(dash.live.lastCycleAt).toLocaleTimeString()}` : "Waiting for the first cycle"}
             {dash?.live.lastError ? ` · ${dash.live.lastError}` : ""}
@@ -432,7 +438,7 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
         <section className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
           <Stat label="Wallet SOL" value={wallet?.sol == null ? "—" : wallet.sol.toFixed(4)} hint={connected ? walletName ?? "Phantom" : "Not connected"} />
           <Stat label="Live P/L" value={money(livePnl)} hint="Closed on-chain sells" tone={livePnl >= 0 ? "text-good" : "text-bad"} />
-          <Stat label="Ticket" value={money(ticket)} hint={armed ? "Live armed" : "Waiting for arm"} />
+          <Stat label="Reading" value={readingAgent.replaceAll("_", " ").split(" ")[0] ?? "Scanner"} hint="Tentacles advance the queue" />
           <Stat label="Approved" value={String((dash?.tokens ?? []).filter((token) => isApproved(token.last_decision)).length)} hint={`${dash?.tokens.length ?? 0} discovered`} />
         </section>
 
@@ -454,19 +460,9 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
             <Overview
               dash={dash}
               chartToken={chartToken}
-              armed={armed}
               connected={connected}
-              ticket={ticket}
+              reading={dash?.agents.find((agent) => agent.agent === readingAgent) ?? null}
               onScan={() => void scanNow().then(setDash)}
-              onArm={() => {
-                const ok = window.confirm(
-                  "Arm live trading. The first approved memecoin is bought for $2 from this Phantom wallet. The bot sells that token after a 40% gain or a 25% loss. Phantom must approve every swap. Closing the tab stops new trades. A seed phrase is never requested.",
-                );
-                if (!ok) return;
-                sessionStorage.setItem("solai-live", "1");
-                setArmed(true);
-                void saveSettings({ data: { autoTrade: true, positionUsd: 2 } }).then(() => load());
-              }}
             />
           ) : null}
           {tab === "Discover" ? (
@@ -497,13 +493,27 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
               }
               canTrade={connected}
               onAnalyse={() => void analyse()}
+              watched={watching}
+              onWatch={
+                detail?.found
+                  ? () =>
+                      void setMyWatch({ data: { mint: detail.token.mint, on: !watching } }).then(() => refreshAccount())
+                  : undefined
+              }
             />
           ) : null}
           {tab === "Agents" ? <Agents dash={dash} /> : null}
-          {tab === "Book" ? <Book dash={dash} wallet={wallet} /> : null}
-          {tab === "History" ? <History dash={dash} charts={charts} /> : null}
+          {tab === "Book" ? <Book fills={fills} wallet={wallet} /> : null}
+          {tab === "History" ? <History dash={dash} charts={charts} fills={fills} /> : null}
           {tab === "Backtest" ? <Backtest dash={dash} /> : null}
-          {tab === "Log" ? <Log dash={dash} onRead={() => void clearNotes().then(() => load())} /> : null}
+          {tab === "Log" ? (
+            <Log
+              dash={dash}
+              notes={account?.ok ? account.notifications : []}
+              onRead={() => void markMyNotes().then(() => refreshAccount())}
+              onClearShared={() => void clearNotes().then(() => load())}
+            />
+          ) : null}
           {tab === "Settings" ? (
             <SettingsPanel
               dash={dash}
@@ -512,25 +522,16 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
               wallet={wallet}
               connected={connected}
               busy={busy}
+              account={account}
               onLookup={() => void lookup()}
               onDisconnect={() => void disconnect()}
-              armed={armed}
-              onArm={(next) => {
-                if (next) {
-                  const ok = window.confirm(
-                    "Arm live trading. The first approved memecoin is bought for $2 from this Phantom wallet. The bot sells that token after a 40% gain or a 25% loss. Phantom must approve every swap. Closing the tab stops new trades. A seed phrase is never requested.",
-                  );
-                  if (!ok) return;
-                  sessionStorage.setItem("solai-live", "1");
-                  setArmed(true);
-                  void saveSettings({ data: { autoTrade: true, positionUsd: 2 } }).then(() => load());
-                  return;
-                }
-                sessionStorage.removeItem("solai-live");
-                setArmed(false);
-                void saveSettings({ data: { autoTrade: false } }).then(() => load());
-              }}
               onSave={(patch) => void saveSettings({ data: patch }).then(() => load())}
+              onPrefs={(patch) => void saveMyPrefs({ data: patch }).then(() => refreshAccount())}
+              onDelete={() =>
+                void deleteMyAccount().then(() => {
+                  void signOut("/");
+                })
+              }
             />
           ) : null}
         </section>
@@ -622,19 +623,15 @@ function LiveMintChart({ mint, symbol }: { mint: string | null; symbol: string }
 function Overview({
   dash,
   chartToken,
-  armed,
   connected,
-  ticket,
+  reading,
   onScan,
-  onArm,
 }: {
   dash: Dash | null;
   chartToken: Dash["tokens"][number] | null;
-  armed: boolean;
   connected: boolean;
-  ticket: number;
+  reading: Dash["agents"][number] | null;
   onScan: () => void;
-  onArm: () => void;
 }) {
   return (
     <div className="space-y-3">
@@ -646,19 +643,19 @@ function Overview({
       </div>
       <p className="text-sm text-muted">
         {chartToken
-          ? `${decisionLabel(chartToken.last_decision)} · ${chartToken.mint.slice(0, 4)}…${chartToken.mint.slice(-4)}. Exit is +40% or −25% after the wallet fills.`
+          ? `${decisionLabel(chartToken.last_decision)} · ${chartToken.mint.slice(0, 4)}…${chartToken.mint.slice(-4)}. The tentacles read each agent. Nothing is signed unless you press Buy.`
           : "Discovery keeps running. The first approved memecoin opens here."}
       </p>
+      {reading ? (
+        <article className="rounded-2xl border border-line bg-surface px-3 py-3">
+          <div className="font-mono text-[10px] uppercase tracking-wide text-cyan">{reading.agent}</div>
+          <p className="mt-1 text-sm">{reading.explanation}</p>
+        </article>
+      ) : null}
       <div className="h-80 overflow-hidden rounded-2xl border border-line bg-surface">
         <LiveMintChart mint={chartToken?.mint ?? null} symbol={chartToken?.symbol || "Token"} />
       </div>
-      {connected && !armed ? (
-        <button type="button" onClick={onArm} className="min-h-11 w-full rounded-2xl bg-cyan text-sm font-semibold text-bg">
-          Arm {money(ticket)} live buy
-        </button>
-      ) : null}
-      {armed ? <p className="text-sm text-good">Live armed. Phantom still has to approve the {money(ticket)} buy and the later sell.</p> : null}
-      {!connected ? <p className="text-sm text-muted">Connect Phantom to read the SOL balance and sign the {money(ticket)} ticket.</p> : null}
+      {!connected ? <p className="text-sm text-muted">Connect Phantom to read the SOL balance. The terminal does not ask for a seed phrase and does not sign by itself.</p> : null}
       <ul className="space-y-2">
         {(dash?.live.recent ?? []).slice(0, 5).map((event) => (
           <li key={event.at + event.message} className="rounded-xl border border-line bg-surface px-3 py-2 text-sm">
@@ -687,6 +684,8 @@ function Discover({
   onBuy,
   onSell,
   canTrade,
+  watched,
+  onWatch,
 }: {
   dash: Dash | null;
   detail: Detail | null;
@@ -699,6 +698,8 @@ function Discover({
   onBuy?: () => void;
   onSell?: () => void;
   canTrade: boolean;
+  watched: boolean;
+  onWatch?: () => void;
 }) {
   const packet = detail?.found ? detail.snapshots[0]?.packet : null;
   return (
@@ -787,7 +788,7 @@ function Discover({
           {detail.decisions[0] ? (
             <div>
               <h3 className={`text-sm font-semibold ${tone(detail.decisions[0].decision)}`}>
-                {detail.decisions[0].decision}
+                {decisionLabel(detail.decisions[0].decision)}
               </h3>
               <ul className="mt-1 list-disc pl-4 text-sm text-muted">
                 {detail.decisions[0].reasons.map((reason) => (
@@ -797,6 +798,9 @@ function Discover({
             </div>
           ) : null}
           <div className="flex flex-col gap-2 sm:flex-row">
+            <button type="button" disabled={busy || !onWatch} onClick={onWatch} className="min-h-11 flex-1 rounded-xl border border-line px-3 text-sm">
+              {watched ? "Remove from watchlist" : "Add to watchlist"}
+            </button>
             <button type="button" disabled={busy || !canTrade || !onBuy} onClick={onBuy} className="min-h-11 flex-1 rounded-xl bg-cyan px-3 text-sm font-semibold text-bg">
               {canTrade ? "Buy with SOL" : "Connect a wallet to buy"}
             </button>
@@ -843,11 +847,11 @@ function Agents({ dash }: { dash: Dash | null }) {
   );
 }
 
-function Book({ dash, wallet }: { dash: Dash | null; wallet: Wallet | null }) {
-  const liveBuys = (dash?.trades ?? []).filter((trade) => trade.side === "BUY" && trade.simulated === false);
+function Book({ fills, wallet }: { fills: Fill[]; wallet: Wallet | null }) {
+  const liveBuys = fills.filter((trade) => trade.side === "BUY");
   return (
     <div className="space-y-3">
-      <p className="text-sm text-muted">Open risk is whatever this Phantom wallet holds. A sell sends that mint back to SOL after you approve it.</p>
+      <p className="text-sm text-muted">Open risk is whatever this Phantom wallet holds. A sell sends that mint back to SOL only after you approve it.</p>
       {(wallet?.holdings ?? []).map((holding) => {
         const buy = liveBuys.find((trade) => trade.mint === holding.mint);
         return (
@@ -857,20 +861,20 @@ function Book({ dash, wallet }: { dash: Dash | null; wallet: Wallet | null }) {
               <span className="font-mono text-sm">{holding.amount}</span>
             </div>
             <p className="font-mono text-[11px] text-muted">
-              {buy ? `Bought ${money(Number(buy.amount_usd))} · quote ${px(Number(buy.price))}` : "In the wallet. Not bought by this bot."}
+              {buy ? `Recorded buy ${money(Number(buy.amount_usd))} · quote ${px(Number(buy.price))}` : "In the wallet. Not recorded as a buy on this account."}
             </p>
           </div>
         );
       })}
-      {!wallet?.holdings.length ? <p className="text-sm text-muted">No token balance yet. Connect Phantom, then arm the $2 buy.</p> : null}
+      {!wallet?.holdings.length ? <p className="text-sm text-muted">No token balance yet. Connect Phantom, then press Buy and approve the signature.</p> : null}
     </div>
   );
 }
 
-function History({ dash, charts }: { dash: Dash | null; charts: boolean }) {
+function History({ dash, charts, fills }: { dash: Dash | null; charts: boolean; fills: Fill[] }) {
   return (
     <div className="space-y-2">
-      <p className="text-sm text-muted">On-chain rows were signed in Phantom. Profit and loss are the SOL received on the sell minus the dollars spent on the buy.</p>
+      <p className="text-sm text-muted">Rows below were signed in your wallet and stored on this account. The curve is an archived simulation book, not your Phantom balance.</p>
       {charts ? (
         <div className="h-36 rounded-2xl border border-line bg-surface p-2">
           <EquityChart
@@ -883,7 +887,7 @@ function History({ dash, charts }: { dash: Dash | null; charts: boolean }) {
       ) : (
         <p className="text-sm text-muted">Preparing the history chart…</p>
       )}
-      {(dash?.trades ?? []).map((trade) => (
+      {fills.map((trade) => (
         <article key={trade.id} className="rounded-2xl border border-line bg-surface px-3 py-3 text-sm">
           <div className="flex justify-between">
             <span>
@@ -892,15 +896,17 @@ function History({ dash, charts }: { dash: Dash | null; charts: boolean }) {
             <span className="font-mono">{money(Number(trade.amount_usd))}</span>
           </div>
           <p className="font-mono text-[11px] text-muted">
-            Quote {px(Number(trade.price))} · fill {px(Number(trade.effective_price))} · fee {money(Number(trade.fee_usd), 4)} · slip {trade.slippage_bps} bps
-            {trade.pnl_usd != null ? ` · P/L ${money(Number(trade.pnl_usd))}` : ""} · {trade.simulated ? "archived, not sent" : "on-chain"}
+            Quote {px(Number(trade.price))}
+            {trade.pnl_usd != null ? ` · P/L ${money(Number(trade.pnl_usd))}` : ""} · on-chain
           </p>
-          <p className="text-xs text-muted">
-            {trade.reason} · {trade.signal}
-          </p>
+          {trade.reason ? (
+            <a className="text-xs text-cyan" href={trade.reason} target="_blank" rel="noreferrer">
+              Solscan
+            </a>
+          ) : null}
         </article>
       ))}
-      {!dash?.trades.length ? <p className="text-sm text-muted">No trades yet.</p> : null}
+      {!fills.length ? <p className="text-sm text-muted">No verified fills on this account yet.</p> : null}
     </div>
   );
 }
@@ -927,13 +933,35 @@ function Backtest({ dash }: { dash: Dash | null }) {
   );
 }
 
-function Log({ dash, onRead }: { dash: Dash | null; onRead: () => void }) {
+function Log({
+  dash,
+  notes,
+  onRead,
+  onClearShared,
+}: {
+  dash: Dash | null;
+  notes: { id: number; kind: string; message: string; read_at: string | null }[];
+  onRead: () => void;
+  onClearShared: () => void;
+}) {
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold">Notifications</h2>
+        <h2 className="text-sm font-semibold">Your notifications</h2>
         <button type="button" onClick={onRead} className="min-h-11 text-xs text-cyan">
           Mark read
+        </button>
+      </div>
+      {notes.map((note) => (
+        <p key={note.id} className={`text-sm ${note.read_at ? "text-muted" : "text-fg"}`}>
+          <span className="font-mono text-[10px] text-cyan">{note.kind}</span> {note.message}
+        </p>
+      ))}
+      {!notes.length ? <p className="text-sm text-muted">No personal alerts yet. Approvals and rejections arrive here when your preferences allow them.</p> : null}
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold">Shared tape</h2>
+        <button type="button" onClick={onClearShared} className="min-h-11 text-xs text-muted">
+          Clear shared notes
         </button>
       </div>
       {(dash?.notifications ?? []).map((note) => (
@@ -961,11 +989,12 @@ function SettingsPanel({
   wallet,
   connected,
   busy,
+  account,
   onLookup,
   onDisconnect,
-  armed,
-  onArm,
   onSave,
+  onPrefs,
+  onDelete,
 }: {
   dash: Dash | null;
   address: string;
@@ -973,19 +1002,105 @@ function SettingsPanel({
   wallet: Wallet | null;
   connected: boolean;
   busy: boolean;
+  account: Account | null;
   onLookup: () => void;
   onDisconnect: () => void;
-  armed: boolean;
-  onArm: (next: boolean) => void;
-  onSave: (patch: { positionUsd?: number; autoTrade?: boolean; monitorSeconds?: number }) => void;
+  onSave: (patch: { animated?: boolean }) => void;
+  onPrefs: (patch: {
+    displayName?: string;
+    notifyApprovals?: boolean;
+    notifyRejections?: boolean;
+    notifyRisk?: boolean;
+    notifyMarket?: boolean;
+  }) => void;
+  onDelete: () => void;
 }) {
   const settings = dash?.settings;
+  const profile = account?.ok ? account.profile : null;
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [nextPassword, setNextPassword] = useState("");
+  const [passwordNote, setPasswordNote] = useState<string | null>(null);
   return (
     <div className="space-y-4">
       <section className="rounded-2xl border border-line bg-surface p-3">
+        <h2 className="text-sm font-semibold">Account</h2>
+        <p className="mt-1 text-sm text-muted">
+          {profile?.email ?? "Signed in"} · {profile?.role ?? "user"} · {profile?.status ?? "active"}
+        </p>
+        <label className="mt-3 block text-xs text-muted">
+          Display name
+          <input
+            defaultValue={profile?.displayName ?? ""}
+            onBlur={(event) => onPrefs({ displayName: event.target.value })}
+            className="mt-1 min-h-11 w-full rounded-xl border border-line bg-bg px-3 text-sm text-fg"
+          />
+        </label>
+        <div className="mt-3 grid gap-2 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" defaultChecked={profile?.notifyApprovals !== false} onChange={(event) => onPrefs({ notifyApprovals: event.target.checked })} />
+            Approvals
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" defaultChecked={profile?.notifyRejections !== false} onChange={(event) => onPrefs({ notifyRejections: event.target.checked })} />
+            Rejections
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" defaultChecked={profile?.notifyRisk !== false} onChange={(event) => onPrefs({ notifyRisk: event.target.checked })} />
+            Risk and watchlist decisions
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" defaultChecked={profile?.notifyMarket === true} onChange={(event) => onPrefs({ notifyMarket: event.target.checked })} />
+            Market notices
+          </label>
+        </div>
+        {account?.ok ? (
+          <ul className="mt-3 space-y-1 font-mono text-[11px] text-muted">
+            {account.watchlist.map((mint) => (
+              <li key={mint}>{mint}</li>
+            ))}
+            {!account.watchlist.length ? <li>Watchlist is empty.</li> : null}
+          </ul>
+        ) : null}
+      </section>
+
+      <section className="rounded-2xl border border-line bg-surface p-3">
+        <h2 className="text-sm font-semibold">Password</h2>
+        <p className="mt-1 text-xs text-muted">Reset email is not sent. Change the password here with the current one. Verification mail is also not configured.</p>
+        <div className="mt-3 space-y-2">
+          <input type="password" autoComplete="current-password" placeholder="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} className="min-h-11 w-full rounded-xl border border-line bg-bg px-3 text-sm" />
+          <input type="password" autoComplete="new-password" minLength={8} placeholder="New password" value={nextPassword} onChange={(event) => setNextPassword(event.target.value)} className="min-h-11 w-full rounded-xl border border-line bg-bg px-3 text-sm" />
+          <button
+            type="button"
+            className="min-h-11 rounded-xl border border-line px-3 text-sm"
+            onClick={() =>
+              void authClient.changePassword({ currentPassword, newPassword: nextPassword, revokeOtherSessions: true }).then((result) => {
+                setPasswordNote(result.error ? (result.error.message ?? "Password was not changed.") : "Password updated.");
+                if (!result.error) {
+                  setCurrentPassword("");
+                  setNextPassword("");
+                }
+              })
+            }
+          >
+            Change password
+          </button>
+          {passwordNote ? <p className="text-xs text-muted">{passwordNote}</p> : null}
+        </div>
+        <button
+          type="button"
+          className="mt-4 min-h-11 text-sm text-bad"
+          onClick={() => {
+            if (window.confirm("Delete this account and its watchlist, wallet link, and notifications? This does not touch the wallet itself.")) onDelete();
+          }}
+        >
+          Delete account
+        </button>
+      </section>
+
+      <section className="rounded-2xl border border-line bg-surface p-3">
         <h2 className="text-sm font-semibold">Wallet</h2>
         <p className="mt-1 text-sm text-muted">
-          Connect uses Phantom, Solflare, or Backpack when the browser has one. On iPhone, use Open in Phantom, then connect again inside that browser. This app never asks for a recovery phrase or private key. You approve each swap.
+          Connect uses Phantom, Solflare, or Backpack when the browser has one. On iPhone, use Open in Phantom, then connect again inside that browser. This app never asks for a recovery phrase or private key. You approve each swap. The public address is stored on this account only.
         </p>
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
           <input
@@ -1023,41 +1138,13 @@ function SettingsPanel({
       </section>
 
       <section className="rounded-2xl border border-line bg-surface p-3">
-        <h2 className="text-sm font-semibold">Live execution</h2>
-        <label className="mt-3 block text-xs text-muted">
-          Position size (USD, max 25)
-          <input
-            type="number"
-            min={0.5}
-            max={25}
-            step={0.5}
-            defaultValue={settings?.positionUsd ?? 2}
-            onBlur={(event) => onSave({ positionUsd: Number(event.target.value) })}
-            className="mt-1 min-h-11 w-full rounded-xl border border-line bg-bg px-3 text-sm text-fg"
-          />
-        </label>
-        <label className="mt-3 flex min-h-11 items-center justify-between text-sm">
-          Automatically trade approvals
-          <input
-            type="checkbox"
-            checked={armed}
-            onChange={(event) => onArm(event.target.checked)}
-          />
-        </label>
-        <label className="mt-3 block text-xs text-muted">
-          Monitor interval (seconds)
-          <input
-            type="number"
-            min={60}
-            max={600}
-            defaultValue={settings?.monitorSeconds ?? 90}
-            onBlur={(event) => onSave({ monitorSeconds: Number(event.target.value) })}
-            className="mt-1 min-h-11 w-full rounded-xl border border-line bg-bg px-3 text-sm text-fg"
-          />
-        </label>
-        <p className="mt-2 text-xs text-muted">
-          Buys use the position size. Sells close a token this bot bought. Take-profit is +40% and stop-loss is −25%. The server cannot sign, so the tab has to stay open.
+        <h2 className="text-sm font-semibold">Scanner</h2>
+        <p className="mt-1 text-xs text-muted">
+          The tentacles read every agent on their own. A swap is sent only if you press Buy or Sell and the wallet approves it. The scan interval is {settings?.monitorSeconds ?? 90}s and only an administrator can change it.
         </p>
+        <button type="button" className="mt-3 min-h-11 text-xs text-cyan" onClick={() => onSave({ animated: settings?.animated === false })}>
+          {settings?.animated === false ? "Turn animation on" : "Animation follows the header toggle"}
+        </button>
       </section>
 
       <section className="space-y-2">
