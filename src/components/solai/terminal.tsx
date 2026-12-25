@@ -58,8 +58,17 @@ function px(value: number | null | undefined): string {
   return `$${value.toExponential(2)}`;
 }
 
+function isApproved(decision: string | null | undefined): boolean {
+  return decision === "APPROVED FOR SIMULATION" || decision === "APPROVED";
+}
+
+function decisionLabel(decision: string | null | undefined): string {
+  if (isApproved(decision)) return "APPROVED";
+  return decision ?? "Unscored";
+}
+
 function tone(decision: string | null | undefined): string {
-  if (decision === "APPROVED FOR SIMULATION") return "text-good";
+  if (isApproved(decision)) return "text-good";
   if (decision === "REJECTED") return "text-bad";
   if (decision === "WATCHLIST") return "text-warn";
   return "text-muted";
@@ -276,7 +285,7 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
       });
     });
     const approved = dash.tokens.find(
-      (token) => token.last_decision === "APPROVED FOR SIMULATION" && !liveBuys.has(token.mint) && !held.has(token.mint),
+      (token) => isApproved(token.last_decision) && !liveBuys.has(token.mint) && !held.has(token.mint),
     );
     const job = exit
       ? { side: "SELL" as const, mint: exit.mint, symbol: exit.symbol ?? exit.mint.slice(0, 4), raw: exit.raw }
@@ -345,6 +354,19 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
 
   const animated = dash?.settings.animated !== false;
   const symbols = (dash?.tokens ?? []).map((token) => token.symbol).filter(Boolean).slice(0, 4);
+  const liveBuys = new Set(
+    (dash?.trades ?? []).filter((tradeRow) => tradeRow.side === "BUY" && tradeRow.simulated === false).map((tradeRow) => tradeRow.mint),
+  );
+  const heldMints = new Set((wallet?.holdings ?? []).map((holding) => holding.mint));
+  const openLive = (dash?.tokens ?? []).find((token) => liveBuys.has(token.mint) && heldMints.has(token.mint));
+  const nextApproved = (dash?.tokens ?? []).find(
+    (token) => isApproved(token.last_decision) && !liveBuys.has(token.mint) && !heldMints.has(token.mint),
+  );
+  const chartToken = openLive ?? nextApproved ?? (dash?.tokens ?? []).find((token) => isApproved(token.last_decision)) ?? null;
+  const livePnl = (dash?.trades ?? [])
+    .filter((tradeRow) => tradeRow.side === "SELL" && tradeRow.simulated === false && tradeRow.pnl_usd != null)
+    .reduce((sum, tradeRow) => sum + Number(tradeRow.pnl_usd), 0);
+  const ticket = dash?.settings.positionUsd ?? 2;
 
   return (
     <div className="min-h-screen bg-bg text-fg">
@@ -408,15 +430,10 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
         </section>
 
         <section className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
-          <Stat label="Ledger equity" value={money(dash?.portfolio.equityUsd)} hint="Old paper book" />
-          <Stat
-            label="Ledger P/L"
-            value={money(dash?.portfolio.totalPnlUsd)}
-            hint={`Peak drawdown ${((dash?.portfolio.maxDrawdown ?? 0) * 100).toFixed(1)}%`}
-            tone={(dash?.portfolio.totalPnlUsd ?? 0) >= 0 ? "text-good" : "text-bad"}
-          />
-          <Stat label="Wallet SOL" value={wallet?.sol == null ? "—" : wallet.sol.toFixed(4)} hint={connected ? walletName ?? "Connected" : "Not connected"} />
-          <Stat label="Discovered" value={String(dash?.tokens.length ?? 0)} hint={dash?.database === "neon" ? "Neon" : "Embedded Postgres"} />
+          <Stat label="Wallet SOL" value={wallet?.sol == null ? "—" : wallet.sol.toFixed(4)} hint={connected ? walletName ?? "Phantom" : "Not connected"} />
+          <Stat label="Live P/L" value={money(livePnl)} hint="Closed on-chain sells" tone={livePnl >= 0 ? "text-good" : "text-bad"} />
+          <Stat label="Ticket" value={money(ticket)} hint={armed ? "Live armed" : "Waiting for arm"} />
+          <Stat label="Approved" value={String((dash?.tokens ?? []).filter((token) => isApproved(token.last_decision)).length)} hint={`${dash?.tokens.length ?? 0} discovered`} />
         </section>
 
         <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
@@ -433,7 +450,25 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
         </div>
 
         <section className="mt-3">
-          {tab === "Overview" ? <Overview dash={dash} charts={charts} onScan={() => void scanNow().then(setDash)} /> : null}
+          {tab === "Overview" ? (
+            <Overview
+              dash={dash}
+              chartToken={chartToken}
+              armed={armed}
+              connected={connected}
+              ticket={ticket}
+              onScan={() => void scanNow().then(setDash)}
+              onArm={() => {
+                const ok = window.confirm(
+                  "Arm live trading. The first approved memecoin is bought for $2 from this Phantom wallet. The bot sells that token after a 40% gain or a 25% loss. Phantom must approve every swap. Closing the tab stops new trades. A seed phrase is never requested.",
+                );
+                if (!ok) return;
+                sessionStorage.setItem("solai-live", "1");
+                setArmed(true);
+                void saveSettings({ data: { autoTrade: true, positionUsd: 2 } }).then(() => load());
+              }}
+            />
+          ) : null}
           {tab === "Discover" ? (
             <Discover
               dash={dash}
@@ -465,7 +500,7 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
             />
           ) : null}
           {tab === "Agents" ? <Agents dash={dash} /> : null}
-          {tab === "Book" ? <Book dash={dash} /> : null}
+          {tab === "Book" ? <Book dash={dash} wallet={wallet} /> : null}
           {tab === "History" ? <History dash={dash} charts={charts} /> : null}
           {tab === "Backtest" ? <Backtest dash={dash} /> : null}
           {tab === "Log" ? <Log dash={dash} onRead={() => void clearNotes().then(() => load())} /> : null}
@@ -483,12 +518,12 @@ export function Terminal({ focusMint }: { focusMint?: string }) {
               onArm={(next) => {
                 if (next) {
                   const ok = window.confirm(
-                    "This sends real Jupiter swaps from the connected wallet when a token is approved, and sells that token on a 40% gain or a 25% loss. You approve every transaction in the wallet. Closing the tab stops the bot. A seed phrase is never requested.",
+                    "Arm live trading. The first approved memecoin is bought for $2 from this Phantom wallet. The bot sells that token after a 40% gain or a 25% loss. Phantom must approve every swap. Closing the tab stops new trades. A seed phrase is never requested.",
                   );
                   if (!ok) return;
                   sessionStorage.setItem("solai-live", "1");
                   setArmed(true);
-                  void saveSettings({ data: { autoTrade: true } }).then(() => load());
+                  void saveSettings({ data: { autoTrade: true, positionUsd: 2 } }).then(() => load());
                   return;
                 }
                 sessionStorage.removeItem("solai-live");
@@ -576,24 +611,54 @@ function Stat({ label, value, hint, tone = "text-fg" }: { label: string; value: 
   );
 }
 
-function Overview({ dash, charts, onScan }: { dash: Dash | null; charts: boolean; onScan: () => void }) {
+function LiveMintChart({ mint, symbol }: { mint: string | null; symbol: string }) {
+  if (!mint) {
+    return <p className="p-4 text-sm text-muted">No approved memecoin yet. The nine agents are still scanning. Rejected coins are not charted.</p>;
+  }
+  const src = `https://dexscreener.com/solana/${encodeURIComponent(mint)}?embed=1&theme=dark&trades=0&info=0&chartLeftToolbar=0&chartTheme=dark`;
+  return <iframe title={`${symbol} live chart`} src={src} className="h-full w-full rounded-xl border-0 bg-bg" />;
+}
+
+function Overview({
+  dash,
+  chartToken,
+  armed,
+  connected,
+  ticket,
+  onScan,
+  onArm,
+}: {
+  dash: Dash | null;
+  chartToken: Dash["tokens"][number] | null;
+  armed: boolean;
+  connected: boolean;
+  ticket: number;
+  onScan: () => void;
+  onArm: () => void;
+}) {
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold">Live book</h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold">{chartToken ? `${chartToken.symbol || "Token"} live` : "Live terminal"}</h2>
         <button type="button" onClick={onScan} className="min-h-11 rounded-full bg-violet px-3 text-xs text-bg">
           Scan now
         </button>
       </div>
-      <p className="text-sm text-muted">{dash?.persistenceNote}</p>
-      <div className="h-44 rounded-2xl border border-line bg-surface p-2">
-        <EquityChart
-          dash={dash}
-          ready={charts}
-          stroke="#3ee0ff"
-          empty="The chart is the old paper ledger. It stays empty until two equity points exist. Live swaps appear in History after your wallet signs them."
-        />
+      <p className="text-sm text-muted">
+        {chartToken
+          ? `${decisionLabel(chartToken.last_decision)} · ${chartToken.mint.slice(0, 4)}…${chartToken.mint.slice(-4)}. Exit is +40% or −25% after the wallet fills.`
+          : "Discovery keeps running. The first approved memecoin opens here."}
+      </p>
+      <div className="h-80 overflow-hidden rounded-2xl border border-line bg-surface">
+        <LiveMintChart mint={chartToken?.mint ?? null} symbol={chartToken?.symbol || "Token"} />
       </div>
+      {connected && !armed ? (
+        <button type="button" onClick={onArm} className="min-h-11 w-full rounded-2xl bg-cyan text-sm font-semibold text-bg">
+          Arm {money(ticket)} live buy
+        </button>
+      ) : null}
+      {armed ? <p className="text-sm text-good">Live armed. Phantom still has to approve the {money(ticket)} buy and the later sell.</p> : null}
+      {!connected ? <p className="text-sm text-muted">Connect Phantom to read the SOL balance and sign the {money(ticket)} ticket.</p> : null}
       <ul className="space-y-2">
         {(dash?.live.recent ?? []).slice(0, 5).map((event) => (
           <li key={event.at + event.message} className="rounded-xl border border-line bg-surface px-3 py-2 text-sm">
@@ -663,7 +728,7 @@ function Discover({
           >
             <div className="flex items-baseline justify-between gap-2">
               <span className="font-semibold">{token.symbol || "Unresolved"}</span>
-              <span className={`font-mono text-[11px] ${tone(token.last_decision)}`}>{token.last_decision ?? "Unscored"}</span>
+              <span className={`font-mono text-[11px] ${tone(token.last_decision)}`}>{decisionLabel(token.last_decision)}</span>
             </div>
             <div className="mt-1 font-mono text-[10px] text-muted">{token.mint}</div>
             <div className="mt-2 grid grid-cols-3 gap-2 font-mono text-[11px] text-muted">
@@ -778,27 +843,26 @@ function Agents({ dash }: { dash: Dash | null }) {
   );
 }
 
-function Book({ dash }: { dash: Dash | null }) {
-  const book = dash?.portfolio;
+function Book({ dash, wallet }: { dash: Dash | null; wallet: Wallet | null }) {
+  const liveBuys = (dash?.trades ?? []).filter((trade) => trade.side === "BUY" && trade.simulated === false);
   return (
     <div className="space-y-3">
-      <p className="text-sm text-muted">
-        Simulated starting cash {money(book?.startingCapital)}. Cash {money(book?.cashUsd)}. Realised {money(book?.realisedUsd)}. Unrealised {money(book?.unrealizedUsd)}. Wins {book?.wins ?? 0} / losses {book?.losses ?? 0}. This ledger is not your wallet. Live tokens are under Settings.
-      </p>
-      {(dash?.positions ?? []).map((position) => (
-        <div key={position.mint} className="rounded-2xl border border-line bg-surface px-3 py-3">
-          <div className="flex justify-between">
-            <span className="font-semibold">{position.symbol}</span>
-            <span className={position.unrealizedUsd != null && position.unrealizedUsd >= 0 ? "text-good" : "text-bad"}>
-              {money(position.unrealizedUsd)}
-            </span>
+      <p className="text-sm text-muted">Open risk is whatever this Phantom wallet holds. A sell sends that mint back to SOL after you approve it.</p>
+      {(wallet?.holdings ?? []).map((holding) => {
+        const buy = liveBuys.find((trade) => trade.mint === holding.mint);
+        return (
+          <div key={holding.mint} className="rounded-2xl border border-line bg-surface px-3 py-3">
+            <div className="flex justify-between">
+              <span className="font-semibold">{holding.symbol ?? holding.mint.slice(0, 4)}</span>
+              <span className="font-mono text-sm">{holding.amount}</span>
+            </div>
+            <p className="font-mono text-[11px] text-muted">
+              {buy ? `Bought ${money(Number(buy.amount_usd))} · quote ${px(Number(buy.price))}` : "In the wallet. Not bought by this bot."}
+            </p>
           </div>
-          <p className="font-mono text-[11px] text-muted">
-            Entry {px(position.entryPrice)} · now {px(position.price)} · cost {money(position.costUsd)} · paper ledger
-          </p>
-        </div>
-      ))}
-      {!dash?.positions.length ? <p className="text-sm text-muted">No old paper positions. Live balances are the wallet holdings.</p> : null}
+        );
+      })}
+      {!wallet?.holdings.length ? <p className="text-sm text-muted">No token balance yet. Connect Phantom, then arm the $2 buy.</p> : null}
     </div>
   );
 }
@@ -806,7 +870,7 @@ function Book({ dash }: { dash: Dash | null }) {
 function History({ dash, charts }: { dash: Dash | null; charts: boolean }) {
   return (
     <div className="space-y-2">
-      <p className="text-sm text-muted">Rows marked on-chain were signed by your wallet. Older rows were paper fills and were not sent.</p>
+      <p className="text-sm text-muted">On-chain rows were signed in Phantom. Profit and loss are the SOL received on the sell minus the dollars spent on the buy.</p>
       {charts ? (
         <div className="h-36 rounded-2xl border border-line bg-surface p-2">
           <EquityChart
@@ -829,10 +893,10 @@ function History({ dash, charts }: { dash: Dash | null; charts: boolean }) {
           </div>
           <p className="font-mono text-[11px] text-muted">
             Quote {px(Number(trade.price))} · fill {px(Number(trade.effective_price))} · fee {money(Number(trade.fee_usd), 4)} · slip {trade.slippage_bps} bps
-            {trade.pnl_usd != null ? ` · P/L ${money(Number(trade.pnl_usd))}` : ""}
+            {trade.pnl_usd != null ? ` · P/L ${money(Number(trade.pnl_usd))}` : ""} · {trade.simulated ? "archived, not sent" : "on-chain"}
           </p>
           <p className="text-xs text-muted">
-            {trade.reason} · {trade.signal} · {trade.simulated ? "paper" : "on-chain"}
+            {trade.reason} · {trade.signal}
           </p>
         </article>
       ))}
@@ -849,7 +913,7 @@ function Backtest({ dash }: { dash: Dash | null }) {
       <p className="font-mono text-xs text-muted">{test?.sample ?? 0} stored decisions</p>
       {(test?.byDecision ?? []).map((row) => (
         <div key={row.decision} className="rounded-2xl border border-line bg-surface px-3 py-3">
-          <div className={`text-sm font-semibold ${tone(row.decision)}`}>{row.decision}</div>
+          <div className={`text-sm font-semibold ${tone(row.decision)}`}>{decisionLabel(row.decision)}</div>
           <p className="text-sm text-muted">
             {row.decisions} decisions · {row.scored} with a later price · average move{" "}
             {row.averageReturn == null ? "not enough later prices" : `${(row.averageReturn * 100).toFixed(1)}%`}
@@ -967,7 +1031,7 @@ function SettingsPanel({
             min={0.5}
             max={25}
             step={0.5}
-            defaultValue={settings?.positionUsd ?? 1}
+            defaultValue={settings?.positionUsd ?? 2}
             onBlur={(event) => onSave({ positionUsd: Number(event.target.value) })}
             className="mt-1 min-h-11 w-full rounded-xl border border-line bg-bg px-3 text-sm text-fg"
           />

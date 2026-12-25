@@ -251,11 +251,11 @@ export function decide(
     return { decision: "WATCHLIST", confidence, reasons, disagreements };
   }
   if (portfolio.alreadyHeld) {
-    reasons.push("A simulated position is already open. Duplicate entry blocked.");
+    reasons.push("This mint is already open. A second live buy is blocked.");
     return { decision: "WATCHLIST", confidence, reasons, disagreements };
   }
   if (portfolio.cashUsd < portfolio.positionUsd) {
-    reasons.push("Simulated cash is below the configured position size.");
+    reasons.push("The configured ticket is larger than recorded cash. Not cleared.");
     return { decision: "WATCHLIST", confidence, reasons, disagreements };
   }
   if (packet.mintAuthorityEnabled == null || packet.freezeAuthorityEnabled == null) {
@@ -264,7 +264,9 @@ export function decide(
   }
 
   reasons.push("Price, liquidity, and authority checks passed, and no hard risk flag fired.");
-  reasons.push("This is permission for a simulated entry only. It is not a prediction of profit.");
+  reasons.push(
+    `Cleared for a $${portfolio.positionUsd.toFixed(2)} live buy. Phantom must sign it. The server cannot send it alone, and this is not a profit prediction.`,
+  );
   if ((by.get("HISTORICAL_COMPARISON")?.stance ?? "insufficient") === "insufficient") {
     reasons.push("Historical sample is still thin, so similarity was not used as evidence.");
   }

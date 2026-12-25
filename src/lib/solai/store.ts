@@ -38,13 +38,25 @@ export async function ensureBook(db: Sql): Promise<Settings> {
     return { ...DEFAULT_SETTINGS };
   }
   const raw = parseJson<Partial<Settings>>(existing[0].value, {});
-  return {
-    positionUsd: clamp(raw.positionUsd, 0.5, 25, DEFAULT_SETTINGS.positionUsd),
+  const positionUsd =
+    raw.positionUsd == null || Number(raw.positionUsd) === 1
+      ? 2
+      : clamp(raw.positionUsd, 0.5, 25, DEFAULT_SETTINGS.positionUsd);
+  const settings: Settings = {
+    positionUsd,
     autoTrade: raw.autoTrade !== false,
     feeBps: clamp(raw.feeBps, 0, 100, DEFAULT_SETTINGS.feeBps),
     monitorSeconds: clamp(raw.monitorSeconds, 60, 600, DEFAULT_SETTINGS.monitorSeconds),
     animated: raw.animated !== false,
   };
+  if (Number(raw.positionUsd) !== settings.positionUsd) {
+    await db.query(
+      `insert into settings (id, value, updated_at) values ('app', $1::jsonb, now())
+       on conflict (id) do update set value = excluded.value, updated_at = now()`,
+      [json(settings)],
+    );
+  }
+  return settings;
 }
 
 function clamp(value: unknown, min: number, max: number, fallback: number): number {

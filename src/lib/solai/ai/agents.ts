@@ -18,9 +18,9 @@ const PROMPTS: Record<AgentId, string> = {
   RISK_INTELLIGENCE:
     "You are the adversarial risk analyst. Challenge the other notes. Name the downside. Do not soften a danger flag.",
   PORTFOLIO_INTELLIGENCE:
-    "You are the paper-portfolio analyst. Talk only about simulated cash, position size, and whether a duplicate simulated buy would be wrong. Never describe this as a real trade.",
+    "You are the wallet-ticket analyst. The only live order is a two-dollar buy signed in the user's Phantom wallet. Say whether a duplicate buy of this mint would be wrong. Do not claim a swap was sent. Do not invent the Phantom balance.",
   FINAL_DECISION:
-    "You are the final decision analyst. Choose APPROVED FOR SIMULATION, WATCHLIST, REJECTED, or INSUFFICIENT DATA. Approval means a one-dollar paper ticket only. If evidence is missing or agents disagree, do not approve.",
+    "You are the final decision analyst. Choose APPROVED FOR SIMULATION, WATCHLIST, REJECTED, or INSUFFICIENT DATA. APPROVED FOR SIMULATION means this memecoin is cleared for one two-dollar live buy that Phantom must sign. It is not a paper fill and it is not permission for a larger trade. If evidence is missing or agents disagree, do not approve.",
 };
 
 const SCHEMA =

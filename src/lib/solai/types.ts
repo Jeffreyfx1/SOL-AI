@@ -112,7 +112,7 @@ export type Settings = {
 };
 
 export const DEFAULT_SETTINGS: Settings = {
-  positionUsd: 1,
+  positionUsd: 2,
   autoTrade: true,
   feeBps: 30,
   monitorSeconds: 90,

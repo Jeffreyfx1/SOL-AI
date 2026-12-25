@@ -225,7 +225,7 @@ export function runQuantAgents(
       ],
       ["Risk reads the other quantitative agents and the raw packet. It does not invent a second price."],
       riskMissing,
-      "Risk can veto a simulation approval. It does not sponsor one.",
+      "Risk can block a live approval. It does not send a swap.",
     ),
   );
 
@@ -238,14 +238,14 @@ export function runQuantAgents(
       portStance,
       0.9,
       [
-        `Simulated cash $${portfolio.cashUsd.toFixed(2)}.`,
-        `Configured position $${portfolio.positionUsd.toFixed(2)}. Open positions ${portfolio.openPositions}.`,
-        `Open exposure about $${portfolio.exposureUsd.toFixed(2)}. Max drawdown ${(portfolio.maxDrawdown * 100).toFixed(1)}%.`,
-        portfolio.alreadyHeld ? "This mint is already in the simulated book." : "No open simulated position on this mint.",
+        `Live ticket $${portfolio.positionUsd.toFixed(2)} from the connected Phantom wallet.`,
+        `Server book cash $${portfolio.cashUsd.toFixed(2)} is not the Phantom balance. Open marks ${portfolio.openPositions}.`,
+        `Marked exposure about $${portfolio.exposureUsd.toFixed(2)}. Max drawdown ${(portfolio.maxDrawdown * 100).toFixed(1)}%.`,
+        portfolio.alreadyHeld ? "This mint is already marked open, so a second buy is blocked." : "No open mark on this mint.",
       ],
-      ["Figures come from the paper ledger, not from a wallet."],
+      ["The live buy is signed in Phantom. This agent does not hold a seed phrase and does not send the transaction."],
       [],
-      "Portfolio size is hypothetical. It is kept separate from any Phantom balance.",
+      "Approval only clears a wallet-signed ticket. It does not move funds by itself.",
     ),
   );
 
