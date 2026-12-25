@@ -1,3 +1,4 @@
+import "@/lib/preview-auth-base";
 import { createRouter } from "@tanstack/react-router";
 import { AppErrorComponent } from "@/lib/error-component";
 import { previewPathRewrite } from "@/lib/preview-path-prefix";

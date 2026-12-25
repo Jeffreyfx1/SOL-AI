@@ -3,6 +3,7 @@ import { useState } from "react";
 import { authClient, signIn } from "@/lib/auth/client";
 import { GROK_PROVIDERS } from "@/lib/auth/providers";
 import { rememberSession } from "@/lib/auth/session-token";
+import { explainAuthError } from "@/lib/solai/auth-message";
 
 export const Route = createFileRoute("/login")({
   component: Login,
@@ -22,13 +23,22 @@ function Login() {
     try {
       const result = await authClient.signIn.email({ email: email.trim(), password });
       if (result.error) {
-        setError(result.error.message ?? "Sign-in failed");
+        setError(explainAuthError(result.error.message, "Sign-in failed"));
         return;
       }
-      rememberSession(result.data?.token);
+      if (!result.data?.token) {
+        setError("Signed in, but this browser did not keep the session. Try again.");
+        return;
+      }
+      rememberSession(result.data.token);
+      try {
+        await authClient.getSession();
+      } catch {
+        // The token is stored. The desk will read it.
+      }
       await navigate({ to: "/app" });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Sign-in failed");
+      setError(explainAuthError(err instanceof Error ? err.message : null, "Sign-in failed"));
     } finally {
       setBusy(false);
     }

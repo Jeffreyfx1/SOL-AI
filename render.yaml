@@ -24,7 +24,7 @@ services:
       - key: HOST
         value: 0.0.0.0
       - key: SOLAI_WEB_ORIGINS
-        value: https://sol-ai-web.onrender.com
+        value: https://sol-a-7lhi.onrender.com,https://sol-ai.onrender.com,https://sol-ai-web.onrender.com
       # Must be set in the dashboard. sync:false does not copy it from Postgres.
       # Web service → Environment → Add from database → Internal Database URL.
       # A missing value exits at startup. The embedded database is not a fallback here.
@@ -52,9 +52,12 @@ services:
         sync: false
       - key: BETTER_AUTH_SECRET
         sync: false
-      # Public site origin. Sign-in is rejected if this does not match the browser.
+      # Public origin of the service that is actually up. Sign-in is rejected
+      # when the browser origin is not this value and not in the trusted list.
       - key: BETTER_AUTH_URL
-        value: https://sol-ai-web.onrender.com
+        value: https://sol-a-7lhi.onrender.com
+      - key: BETTER_AUTH_TRUSTED_ORIGINS
+        value: https://sol-a-7lhi.onrender.com,https://sol-ai.onrender.com,https://sol-ai-web.onrender.com,https://*.onrender.com,https://preview.grok.mil,https://preview.grok.genai.mil,https://preview.grokgsac.com
       # Must be true on this service so sessions are real. The static site build
       # treats a missing VITE_AUTH_ENABLED as on. Set it true there as well.
       - key: VITE_AUTH_ENABLED
@@ -69,10 +72,10 @@ services:
     routes:
       - type: rewrite
         source: /_serverFn/*
-        destination: https://sol-ai.onrender.com/_serverFn/*
+        destination: https://sol-a-7lhi.onrender.com/_serverFn/*
       - type: rewrite
         source: /api/*
-        destination: https://sol-ai.onrender.com/api/*
+        destination: https://sol-a-7lhi.onrender.com/api/*
       - type: rewrite
         source: /*
         destination: /index.html

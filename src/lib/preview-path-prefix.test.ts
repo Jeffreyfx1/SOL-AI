@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { prefixRewrite, previewPathPrefix } from "./preview-path-prefix.ts";
+import { rewritePreviewUrl } from "./preview-auth-base.ts";
 
 const PORT = "/hds-up68yqz8egcm-6014-7b575";
 
@@ -34,5 +35,30 @@ describe("prefixRewrite", () => {
   it("adds the prefix on output", () => {
     assert.equal(run(rewrite.output, "/a?b=1"), `https://preview.grokgsac.com${PORT}/a?b=1`);
     assert.equal(run(rewrite.output, "/"), `https://preview.grokgsac.com${PORT}/`);
+  });
+});
+
+describe("rewritePreviewUrl", () => {
+  const origin = "https://preview.grok.mil";
+
+  it("prefixes auth and server-function calls", () => {
+    assert.equal(
+      rewritePreviewUrl("/api/auth/sign-up/email", PORT, origin),
+      `${origin}${PORT}/api/auth/sign-up/email`,
+    );
+    assert.equal(
+      rewritePreviewUrl(`${origin}/_serverFn/getDashboard`, PORT, origin),
+      `${origin}${PORT}/_serverFn/getDashboard`,
+    );
+  });
+
+  it("does not prefix twice or touch other hosts", () => {
+    const already = `${origin}${PORT}/api/auth/get-session`;
+    assert.equal(rewritePreviewUrl(already, PORT, origin), already);
+    assert.equal(
+      rewritePreviewUrl("https://example.com/api/auth/sign-in/email", PORT, origin),
+      "https://example.com/api/auth/sign-in/email",
+    );
+    assert.equal(rewritePreviewUrl("/register", PORT, origin), "/register");
   });
 });

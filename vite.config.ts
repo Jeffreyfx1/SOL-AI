@@ -171,8 +171,12 @@ export default defineConfig(({ command, isPreview }) => ({
     // PWA head + ?install=1 tutorial page; runs before Start/Nitro.
     grokPwaPlugin(),
     tailwindcss(),
-    tanstackStart(
-      frontendStatic
+    tanstackStart({
+      // Keep server functions off `/api` so `/api/auth/*` stays Better Auth.
+      // `server/middleware/00-auth-api.ts` still catches `/api/auth` if a host
+      // was built with the other prefix.
+      serverFns: { base: "/_serverFn" },
+      ...(frontendStatic
         ? {
             spa: {
               enabled: true,
@@ -182,8 +186,8 @@ export default defineConfig(({ command, isPreview }) => ({
             prerender: { autoStaticPathsDiscovery: false, crawlLinks: false },
             sitemap: { enabled: false },
           }
-        : {},
-    ),
+        : {}),
+    }),
     ...(command === "build" || isPreview
       ? [
           nitro({

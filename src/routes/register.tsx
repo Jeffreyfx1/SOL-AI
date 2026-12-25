@@ -2,6 +2,7 @@ import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { authClient } from "@/lib/auth/client";
 import { rememberSession } from "@/lib/auth/session-token";
+import { explainAuthError } from "@/lib/solai/auth-message";
 
 export const Route = createFileRoute("/register")({
   component: Register,
@@ -26,13 +27,22 @@ function Register() {
         name: name.trim() || email.trim(),
       });
       if (result.error) {
-        setError(result.error.message ?? "Registration failed");
+        setError(explainAuthError(result.error.message, "Registration failed"));
         return;
       }
-      rememberSession(result.data?.token);
+      if (!result.data?.token) {
+        setError("Account created, but this browser did not keep the session. Log in.");
+        return;
+      }
+      rememberSession(result.data.token);
+      try {
+        await authClient.getSession();
+      } catch {
+        // The token is stored. The desk will read it.
+      }
       await navigate({ to: "/app" });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Registration failed");
+      setError(explainAuthError(err instanceof Error ? err.message : null, "Registration failed"));
     } finally {
       setBusy(false);
     }
