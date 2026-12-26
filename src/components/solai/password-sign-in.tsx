@@ -3,7 +3,7 @@ import { useState } from "react";
 import { authClient, signIn } from "@/lib/auth/client";
 import { GROK_PROVIDERS } from "@/lib/auth/providers";
 import { establishSession } from "@/lib/solai/auth-flow";
-import { explainAuthError } from "@/lib/solai/auth-message";
+import { authFailureText } from "@/lib/solai/auth-message";
 import { AuthCard, SecretField } from "./auth-fields";
 
 export function PasswordSignIn({ adminOnly = false }: { adminOnly?: boolean }) {
@@ -20,7 +20,7 @@ export function PasswordSignIn({ adminOnly = false }: { adminOnly?: boolean }) {
     try {
       const result = await authClient.signIn.email({ email: email.trim(), password });
       if (result.error) {
-        setError(explainAuthError(result.error.message, "Sign-in failed"));
+        setError(authFailureText(result.error, "Sign-in failed"));
         return;
       }
       const role = await establishSession(result.data?.token);
@@ -34,7 +34,7 @@ export function PasswordSignIn({ adminOnly = false }: { adminOnly?: boolean }) {
       }
       await navigate({ to: role === "administrator" ? "/admin" : "/app" });
     } catch (err) {
-      setError(explainAuthError(err instanceof Error ? err.message : null, "Sign-in failed"));
+      setError(authFailureText(err, "Sign-in failed"));
     } finally {
       setBusy(false);
     }

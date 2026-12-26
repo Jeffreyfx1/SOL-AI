@@ -113,15 +113,25 @@ const baseURL = explicitBaseURL ?? {
   fallback: "http://localhost:8080",
 };
 
+function configuredOrigins(): string[] {
+  return (env("BETTER_AUTH_TRUSTED_ORIGINS") ?? "")
+    .split(",")
+    .map((item) => item.trim().replace(/\/$/, ""))
+    .filter((item) => item.startsWith("http://") || item.startsWith("https://"));
+}
+
 // Origins Better Auth accepts on credentialed POSTs (sign-up/sign-in, etc.).
 // Missing entries here surface as FORBIDDEN "Invalid origin".
+// BETTER_AUTH_URL alone is not enough: the static site is a different host,
+// and Render stores that list in BETTER_AUTH_TRUSTED_ORIGINS.
 const trustedOrigins: string[] = explicitBaseURL
-  ? [explicitBaseURL, ...LOCAL_DEV_ORIGINS]
+  ? [explicitBaseURL, ...configuredOrigins(), ...LOCAL_DEV_ORIGINS]
   : [
       // Host wildcards (matched against Origin's host)
       ...previewAllowedHosts,
       // Full-origin wildcards (matched against Origin)
       ...previewAllowedHosts.flatMap((host) => [`https://${host}`, `http://${host}`]),
+      ...configuredOrigins(),
       ...LOCAL_DEV_ORIGINS,
     ];
 

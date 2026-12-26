@@ -3,7 +3,7 @@ import { useState } from "react";
 import { authClient } from "@/lib/auth/client";
 import { AuthCard, SecretField } from "@/components/solai/auth-fields";
 import { establishSession } from "@/lib/solai/auth-flow";
-import { explainAuthError } from "@/lib/solai/auth-message";
+import { authFailureText } from "@/lib/solai/auth-message";
 
 export const Route = createFileRoute("/register")({
   component: Register,
@@ -33,7 +33,7 @@ function Register() {
         name: name.trim() || email.trim(),
       });
       if (result.error) {
-        setError(explainAuthError(result.error.message, "Registration failed"));
+        setError(authFailureText(result.error, "Registration failed"));
         return;
       }
       const role = await establishSession(result.data?.token);
@@ -43,7 +43,7 @@ function Register() {
       }
       await navigate({ to: role === "administrator" ? "/admin" : "/app" });
     } catch (err) {
-      setError(explainAuthError(err instanceof Error ? err.message : null, "Registration failed"));
+      setError(authFailureText(err, "Registration failed"));
     } finally {
       setBusy(false);
     }
