@@ -9,6 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import { FRONTEND_PUBLISH_DIR, SECRET_ENV_KEYS } from "./deploy-plan.mjs";
 import { renderWebManifest } from "./grok-pwa-shared.mjs";
 import { projectRoot } from "./with-app-env.mjs";
@@ -50,19 +51,56 @@ function findClientDir() {
   return null;
 }
 
+/**
+ * The prerender shell can name a stylesheet from a previous hash while Vite
+ * wrote a new `styles-*.css`. Point the HTML at the file that exists.
+ * A reference that still has no file is left alone so the publish check fails.
+ */
+export function alignAssetRefs(html, assetNames) {
+  const names = new Set(assetNames);
+  return html.replace(/\s(?:src|href)="(\/assets\/[^"]+)"/g, (full, ref) => {
+    const path = ref.split(/[?#]/, 1)[0];
+    const file = path.slice("/assets/".length);
+    if (!file || names.has(file)) return full;
+    const hashed = file.match(/^(.*?-)[A-Za-z0-9_-]{6,}\.(css|js)$/);
+    if (!hashed) return full;
+    const candidates = [...names].filter(
+      (name) => name.startsWith(hashed[1]) && name.endsWith(`.${hashed[2]}`),
+    );
+    if (candidates.length !== 1) return full;
+    const suffix = ref.slice(path.length);
+    return full.replace(ref, `/assets/${candidates[0]}${suffix}`);
+  });
+}
+
+function usePrerenderShell(dir) {
+  const shell = join(dir, "_shell.html");
+  if (!existsSync(shell)) return;
+  cpSync(shell, join(dir, "index.html"));
+}
+
+function alignPublishedHtml(dir) {
+  const index = join(dir, "index.html");
+  const assetDir = join(dir, "assets");
+  if (!existsSync(index) || !existsSync(assetDir)) return;
+  const names = readdirSync(assetDir);
+  const html = readFileSync(index, "utf8");
+  const next = alignAssetRefs(html, names);
+  if (next !== html) writeFileSync(index, next);
+}
 function copyPublish(source) {
   const staging = join(root, ".frontend-publish");
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { recursive: true });
   cpSync(source, staging, { recursive: true });
+  // The prerender writes `_shell.html`. A cached `index.html` can still name
+  // the previous stylesheet after Vite has replaced the file.
+  usePrerenderShell(staging);
   if (!existsSync(join(staging, "index.html"))) {
-    const shell = join(staging, "_shell.html");
-    if (!existsSync(shell)) {
-      console.error("[frontend] build did not emit index.html or _shell.html");
-      process.exit(1);
-    }
-    cpSync(shell, join(staging, "index.html"));
+    console.error("[frontend] build did not emit index.html or _shell.html");
+    process.exit(1);
   }
+  alignPublishedHtml(staging);
   rmSync(publishDir, { recursive: true, force: true });
   mkdirSync(publishDir, { recursive: true });
   for (const name of readdirSync(staging)) {
@@ -98,6 +136,15 @@ function assertAssets() {
   if (missing.length) {
     console.error("[frontend] index.html references files that were not published:");
     for (const path of missing) console.error(`  ${path}`);
+    const assets = join(publishDir, "assets");
+    if (existsSync(assets)) {
+      console.error("[frontend] files that were published in assets:");
+      for (const name of readdirSync(assets)) {
+        if (name.endsWith(".css") || name.startsWith("index-") || name.startsWith("styles-")) {
+          console.error(`  ${name}`);
+        }
+      }
+    }
     process.exit(1);
   }
 }
@@ -126,32 +173,37 @@ function assertNoSecrets(held) {
   }
 }
 
-const { env, held } = childEnv();
-const dropped = SECRET_ENV_KEYS.filter((key) => process.env[key]);
-const vercelMarker = join(root, ".vercel", "output", "nitro.json");
-const vercelBefore = existsSync(vercelMarker) ? statSync(vercelMarker).mtimeMs : 0;
-console.log("[frontend] static build — migrations will not run");
-if (dropped.length) {
-  console.log(`[frontend] ignored server env for this build: ${dropped.join(", ")}`);
+function main() {
+  rmSync(publishDir, { recursive: true, force: true });
+  const { env, held } = childEnv();
+  const dropped = SECRET_ENV_KEYS.filter((key) => process.env[key]);
+  const vercelMarker = join(root, ".vercel", "output", "nitro.json");
+  const vercelBefore = existsSync(vercelMarker) ? statSync(vercelMarker).mtimeMs : 0;
+  console.log("[frontend] static build — migrations will not run");
+  if (dropped.length) {
+    console.log(`[frontend] ignored server env for this build: ${dropped.join(", ")}`);
+  }
+  runVite(env);
+  const source = findClientDir();
+  if (!source) {
+    console.error("[frontend] could not find the client shell (_shell.html or index.html) under dist/client");
+    process.exit(1);
+  }
+  if (source.includes(`${join(root, ".vercel")}`) || source.includes(`${join(root, ".output")}`)) {
+    console.error("[frontend] refusing to publish a Nitro server directory");
+    process.exit(1);
+  }
+  console.log(`[frontend] client shell from ${relative(root, source) || "."}`);
+  copyPublish(source);
+  ensureManifest();
+  assertAssets();
+  assertNoSecrets(held);
+  const vercelAfter = existsSync(vercelMarker) ? statSync(vercelMarker).mtimeMs : 0;
+  if (vercelAfter > vercelBefore) {
+    console.error("[frontend] this static build created a Vercel server. It must publish dist only.");
+    process.exit(1);
+  }
+  console.log("[frontend] publish directory ready: dist");
 }
-runVite(env);
-const source = findClientDir();
-if (!source) {
-  console.error("[frontend] could not find the client shell (_shell.html or index.html) under dist/client");
-  process.exit(1);
-}
-if (source.includes(`${join(root, ".vercel")}`) || source.includes(`${join(root, ".output")}`)) {
-  console.error("[frontend] refusing to publish a Nitro server directory");
-  process.exit(1);
-}
-console.log(`[frontend] client shell from ${relative(root, source) || "."}`);
-copyPublish(source);
-ensureManifest();
-assertAssets();
-assertNoSecrets(held);
-const vercelAfter = existsSync(vercelMarker) ? statSync(vercelMarker).mtimeMs : 0;
-if (vercelAfter > vercelBefore) {
-  console.error("[frontend] this static build created a Vercel server. It must publish dist only.");
-  process.exit(1);
-}
-console.log("[frontend] publish directory ready: dist");
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) main();
