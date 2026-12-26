@@ -17,7 +17,10 @@ const root = projectRoot();
 const publishDir = join(root, FRONTEND_PUBLISH_DIR);
 
 function childEnv() {
-  const env = { ...process.env, SOLAI_FRONTEND: "1", NITRO_PRESET: "vercel" };
+  const env = { ...process.env, SOLAI_FRONTEND: "1" };
+  // The static site is a client bundle. A Vercel or Node Nitro preset would
+  // emit a server (and open PGLite while prerendering it).
+  delete env.NITRO_PRESET;
   const held = [];
   for (const key of SECRET_ENV_KEYS) {
     if (env[key]) held.push(env[key]);
@@ -40,13 +43,11 @@ function hasShell(dir) {
 }
 
 function findClientDir() {
-  const candidates = [
-    join(root, "dist", "client"),
-    join(root, ".vercel", "output", "static"),
-    join(root, ".output", "public"),
-    join(root, "dist"),
-  ];
-  return candidates.find((dir) => existsSync(dir) && hasShell(dir)) ?? null;
+  // Client shell only. Never `.vercel/output` or `.output` — those are server builds.
+  const client = join(root, "dist", "client");
+  if (existsSync(client) && hasShell(client)) return client;
+  if (hasShell(publishDir)) return publishDir;
+  return null;
 }
 
 function copyPublish(source) {
@@ -127,6 +128,8 @@ function assertNoSecrets(held) {
 
 const { env, held } = childEnv();
 const dropped = SECRET_ENV_KEYS.filter((key) => process.env[key]);
+const vercelMarker = join(root, ".vercel", "output", "nitro.json");
+const vercelBefore = existsSync(vercelMarker) ? statSync(vercelMarker).mtimeMs : 0;
 console.log("[frontend] static build — migrations will not run");
 if (dropped.length) {
   console.log(`[frontend] ignored server env for this build: ${dropped.join(", ")}`);
@@ -134,7 +137,11 @@ if (dropped.length) {
 runVite(env);
 const source = findClientDir();
 if (!source) {
-  console.error("[frontend] could not find the client shell (_shell.html or index.html)");
+  console.error("[frontend] could not find the client shell (_shell.html or index.html) under dist/client");
+  process.exit(1);
+}
+if (source.includes(`${join(root, ".vercel")}`) || source.includes(`${join(root, ".output")}`)) {
+  console.error("[frontend] refusing to publish a Nitro server directory");
   process.exit(1);
 }
 console.log(`[frontend] client shell from ${relative(root, source) || "."}`);
@@ -142,4 +149,9 @@ copyPublish(source);
 ensureManifest();
 assertAssets();
 assertNoSecrets(held);
+const vercelAfter = existsSync(vercelMarker) ? statSync(vercelMarker).mtimeMs : 0;
+if (vercelAfter > vercelBefore) {
+  console.error("[frontend] this static build created a Vercel server. It must publish dist only.");
+  process.exit(1);
+}
 console.log("[frontend] publish directory ready: dist");

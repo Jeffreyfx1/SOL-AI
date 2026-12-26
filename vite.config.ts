@@ -188,8 +188,9 @@ export default defineConfig(({ command, isPreview }) => ({
           }
         : {}),
     }),
-    ...(command === "build" || isPreview
-      ? [
+    ...(frontendStatic || !(command === "build" || isPreview)
+      ? []
+      : [
           nitro({
             preset: process.env.NITRO_PRESET === "node-server" ? "node-server" : "vercel",
             ...(process.env.NITRO_PRESET === "node-server"
@@ -206,8 +207,7 @@ export default defineConfig(({ command, isPreview }) => ({
             // false, so removing this silently unwires /?install=1 on deploys.
             serverDir: "./server",
           }),
-        ]
-      : []),
+        ]),
     viteReact(),
   ],
 }));

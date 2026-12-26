@@ -26,6 +26,26 @@ function isRenderWeb(): boolean {
   return process.env.RENDER === "true" && process.env.RENDER_SERVICE_TYPE !== "static";
 }
 
+function isStaticFrontend(): boolean {
+  if (typeof process === "undefined") return false;
+  return process.env.SOLAI_FRONTEND === "1" || process.env.RENDER_SERVICE_TYPE === "static";
+}
+
+/**
+ * PGLite is the preview process only. The static site never opens a database.
+ * A host with `DATABASE_URL` uses Neon (or any Postgres) through `pg`.
+ * Render's web service refuses the embedded database. Prerender must not
+ * start it either: the wasm image is not part of the published client.
+ */
+function embeddedDatabaseAllowed(): boolean {
+  if (typeof process === "undefined") return false;
+  if (databaseUrl) return false;
+  if (isStaticFrontend()) return false;
+  if (isRenderWeb()) return false;
+  if (process.env.TSS_PRERENDERING === "true") return false;
+  return true;
+}
+
 /**
  * Minimal shared SQL surface, satisfied by both Neon and PGLite. Both the
  * tagged-template and `.query()` forms resolve to an array of row objects:
@@ -204,6 +224,11 @@ async function createSql(): Promise<Sql> {
   if (!databaseUrl && isRenderWeb()) {
     throw new Error(databaseRequiredMessage);
   }
+  if (!databaseUrl && !embeddedDatabaseAllowed()) {
+    throw new Error(
+      "This process does not open the embedded database. The static site publishes the client only. The web service uses DATABASE_URL (Neon).",
+    );
+  }
   return dbSource === "neon" ? createNeonSql() : createPgliteSql();
 }
 
@@ -248,17 +273,21 @@ export async function getPglite(): Promise<import("@electric-sql/pglite").PGlite
  * module kick it off immediately (see bottom of file).
  */
 export function ensureDbReady(): Promise<void> {
-  if (!databaseUrl && isRenderWeb()) return Promise.reject(new Error(databaseRequiredMessage));
-  if (dbSource !== "pglite") return Promise.resolve();
+  if (databaseUrl) return Promise.resolve();
+  if (!embeddedDatabaseAllowed()) {
+    if (isRenderWeb()) return Promise.reject(new Error(databaseRequiredMessage));
+    return Promise.resolve();
+  }
   return getSql().then(() => undefined);
 }
 
-// Preview only. Render must not instantiate PGLite: the wasm image is what
-// crossed the 512MB limit when DATABASE_URL was missing.
+// Preview only. The static site and Render web service must not instantiate
+// PGLite. A production prerender imports this module while building the shell
+// and must not open the embedded database either.
 const globalBoot = globalThis as typeof globalThis & {
   __pgBootstrapPromise__?: Promise<void>;
 };
-if (typeof window === "undefined" && dbSource === "pglite" && !isRenderWeb()) {
+if (typeof window === "undefined" && embeddedDatabaseAllowed()) {
   globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
     globalBoot.__pgBootstrapPromise__ = undefined;
     console.error("[db] PGLite bootstrap failed:", err);

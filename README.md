@@ -56,7 +56,7 @@ Free models checked on 24 December 2026:
 
 The UI and the API are one app. Render hosts them as two services so the static site never opens Postgres. The web service is a long-running Node process. It keeps paper trades, token rows, and the discovery loop alive after the browser closes. There is one loop per process. Restarting the process starts that loop again. It does not start a second one beside the first. Queued work lives in the `jobs` table. A job left `running` for more than five minutes is put back to `pending` on the next cycle. Two processes cannot claim the same row (`for update skip locked`).
 
-The static site was running `npm run build`. That script used to be `vite build`, then `npm run db:migrate`. The client bundle is not written to `dist` (the Vercel preset writes `.vercel/output`), so the static publish failed with `Publish directory dist does not exist` after the migration log. `npm start` used to launch `vite preview`, which is not a production server.
+The static site must use `npm run build:frontend`. That command writes the client to `dist` and does not run Nitro, so it does not create `.vercel/output` and does not open a database. The web service uses `npm run build:server`, then `npm start`, which migrates and listens. `npm start` is not `vite preview`.
 
 | | Frontend static site | Backend web service |
 | --- | --- | --- |
@@ -74,7 +74,7 @@ The static site was running `npm run build`. That script used to be `vite build`
 
 Do not set `DATABASE_URL` or any API key on the static site. `build:frontend` removes those variables before Vite runs and refuses to publish a bundle that contains one.
 
-The static site rewrites `/_serverFn/*` and `/api/*` to `https://sol-ai.onrender.com`, and every other path to `/index.html` so a refresh on `/token/...` still loads the app. If the web service hostname is different, change those two rewrite destinations in `render.yaml`.
+The static site rewrites `/_serverFn/*` and `/api/*` to `https://sol-a-7lhi.onrender.com`, and every other path to `/index.html` so a refresh on `/token/...` still loads the app. If the web service hostname is different, change those two rewrite destinations in `render.yaml`.
 
 The browser page on the static site is a different origin from the API. Set `SOLAI_WEB_ORIGINS` on the **web service** to that static origin (the blueprint uses `https://sol-ai-web.onrender.com`). Same-origin calls to the web service itself need no extra origin. Any other origin is rejected.
 
