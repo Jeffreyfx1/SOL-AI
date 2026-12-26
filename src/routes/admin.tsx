@@ -52,7 +52,11 @@ function AdminPage() {
       <p className="mt-2 text-sm text-muted">Roles are checked on the server. Wallet keys are not stored, so they cannot be shown here.</p>
       {error ? <p className="mt-4 text-sm text-bad">{error}</p> : null}
       {!desk ? <p className="mt-4 text-sm text-muted">Loading the operator desk…</p> : null}
-      {desk && !desk.ok ? <p className="mt-4 text-sm text-bad">Administrator only.</p> : null}
+      {desk && !desk.ok ? (
+        <p className="mt-4 text-sm text-bad">
+          Administrator only. <Link to="/admin/login" className="text-cyan">Use the administrator sign-in</Link>
+        </p>
+      ) : null}
       {desk?.ok ? (
         <div className="mt-4 space-y-4">
           <section className="grid grid-cols-2 gap-2 md:grid-cols-4">
@@ -97,7 +101,7 @@ function AdminPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-semibold">{person.display_name || person.email || person.user_id}</div>
-                    <div className="font-mono text-[11px] text-muted">{person.role} · {person.status} · {person.email} · {person.created_at}</div>
+                    <div className="font-mono text-[11px] text-muted">{person.role} · {person.status} · {person.email} · {when(person.created_at)}</div>
                   </div>
                   <div className="flex gap-2">
                     <button type="button" className="min-h-11 rounded-full border border-line px-3 text-xs" onClick={() => void adminStatus({ data: { userId: person.user_id, status: person.status === "suspended" ? "active" : "suspended" } }).then((result) => { if (!result.ok) setError(result.error); return reload(); })}>
@@ -144,6 +148,12 @@ function AdminPage() {
       ) : null}
     </main>
   );
+}
+
+function when(value: unknown): string {
+  if (value instanceof Date) return value.toISOString().slice(0, 16).replace("T", " ");
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  return "";
 }
 
 function Stat({ label, value }: { label: string; value: string }) {

@@ -16,10 +16,16 @@ export function isAuthApiPath(pathname: string): boolean {
   return pathname === "/api/auth" || pathname.startsWith("/api/auth/");
 }
 
-export default function authApiMiddleware(
+export default async function authApiMiddleware(
   event: AuthEvent,
   next: () => unknown,
-): unknown {
+): Promise<unknown> {
   if (!isAuthApiPath(event.url.pathname)) return next();
-  return auth.handler(event.req);
+  try {
+    return await auth.handler(event.req);
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : "Account service failed";
+    const message = raw.replace(/postgres(?:ql)?:\/\/\S+/gi, "postgres://redacted");
+    return Response.json({ message }, { status: 500 });
+  }
 }

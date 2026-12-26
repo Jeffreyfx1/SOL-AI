@@ -210,6 +210,19 @@ export const auth = betterAuth({
   // flicker-prevention guidance (gate on `isPending`; SSR the session).
   session: { cookieCache: { enabled: true, maxAge: 300 } },
 
+  // Sign-in and sign-up are limited per client address. The default is 3
+  // attempts in 10 seconds, and without a trusted IP every visitor shares one
+  // bucket, so a few tries lock the whole site.
+  rateLimit: {
+    window: 60,
+    max: 30,
+    customRules: {
+      "/sign-in/email": { window: 60, max: 12 },
+      "/sign-up/email": { window: 60, max: 8 },
+      "/request-password-reset": { window: 60, max: 3 },
+    },
+  },
+
   // Local email/password — toggled only via `./email-password` (not a plugin).
   ...(emailAndPasswordEnabled ? { emailAndPassword: { enabled: true } } : {}),
 
@@ -222,6 +235,12 @@ export const auth = betterAuth({
   // `http://localhost`, so local dev still works.)
   advanced: {
     useSecureCookies: false,
+    ipAddress: {
+      // Cloudflare and Render send a single client address on the first header.
+      // A comma-separated x-forwarded-for is ignored unless it is one address,
+      // which is what produced the shared rate-limit bucket.
+      ipAddressHeaders: ["cf-connecting-ip", "true-client-ip", "x-real-ip", "x-forwarded-for"],
+    },
     defaultCookieAttributes: { secure: true, sameSite: "lax", path: "/" },
     cookies: {
       session_token: { name: SESSION_TOKEN_COOKIE },
